@@ -1,0 +1,306 @@
+@font-face {
+  font-family: "Alibaba PuHuiTi 3.0";
+  src: url("/fonts/AlibabaPuHuiTi-3-55-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Alibaba PuHuiTi 3.0";
+  src: url("/fonts/AlibabaPuHuiTi-3-65-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Alibaba PuHuiTi 3.0";
+  src: url("/fonts/AlibabaPuHuiTi-3-75-SemiBold.woff2") format("woff2");
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  /* Typography Stacks (docs/UI-DESIGN-SPEC.md:437-438) */
+  --font-ui: "Alibaba PuHuiTi 3.0", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  /* Spacing Tokens (docs/UI-DESIGN-SPEC.md:463-468) */
+  --space-inspector-inset: 16px;
+  --space-section-gap: 16px;
+  --space-tile-inset: 12px;
+  --space-control-gap: 8px;
+
+  /* Radius Tokens (docs/UI-DESIGN-SPEC.md:474-480) */
+  --radius-mark: 4px;
+  --radius-control: 6px;
+  --radius-row: 8px;
+  --radius-card: 10px;
+  --radius-island: 14px;
+
+  /* Control Height Tokens (docs/UI-DESIGN-SPEC.md:486-494) */
+  --h-inline: 24px;
+  --h-compact: 28px;
+  --h-toolbar: 32px;
+  --h-wheel: 40px;
+  --h-island-ctrl: 44px;
+  --h-recording-bar: 48px;
+  --h-setup-island: 56px;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* 1. Surfaces (EditorDesignTokens.swift:11-25, RecorderSurfaceStyle.swift:19-24) */
+  --bg-deep: #F2F2F0;
+  --stage-bg: var(--bg-deep);
+  --panel-surface: #FAFAF9;
+  --chrome-bar: var(--panel-surface);
+  --panel-raised: #FFFFFF;
+  --card-elevated: var(--panel-raised);
+
+  /* 2. Brand Accent & Solid Ink Controls (EditorDesignTokens.swift:28-58, 78-85) */
+  --accent: #C4633F;
+  --selection-tint: var(--accent);
+  --on-accent-fill: #FFFFFF;
+  --ink: #1C1C1B;
+  --on-ink: #FAFAF9;
+  --media-accent: #F1F1EF;
+  --segment-thumb: #FFFFFF;
+  --slider-ink: #1C1C1B;
+  --slider-thumb: #FFFFFF;
+
+  /* 3. Typography Hierarchy — NEVER apply extra opacity to secondary/tertiary
+        (EditorDesignTokens.swift:73-76, 102-116; docs/design-system.md:11) */
+  --text-primary: #1C1C1B;
+  --text-secondary: #585755;
+  --text-tertiary: #6F6E6B;
+  --text-popover-secondary: #686764;
+  --text-destructive: #B4402C;
+
+  /* 4. Chrome Washes, Hairlines & State Washes (EditorDesignTokens.swift:50-53, 66-90, 136-140) */
+  --chrome-rgb: 28, 28, 27;
+  --hairline: rgba(28, 28, 27, 0.08);
+  --slider-rail: rgba(28, 28, 27, 0.08);
+  --island-outline: rgba(28, 28, 27, 0.08);
+  --group-surface: rgba(28, 28, 27, 0.035);
+  --card-fill: rgba(28, 28, 27, 0.04);
+  --control-well: rgba(28, 28, 27, 0.05);
+  --selection-wash: rgba(28, 28, 27, 0.08);
+  --wash-hover: rgba(28, 28, 27, 0.07);
+  --wash-open: rgba(28, 28, 27, 0.10);
+  --wash-pressed: rgba(28, 28, 27, 0.12);
+
+  /* 5. Shadows (EditorDesignTokens.swift:90-101, 261; RecorderSurfaceStyle.swift:45, 100) */
+  --shadow-contact-color: rgba(0, 0, 0, 0.06);
+  --shadow-soft-color: rgba(0, 0, 0, 0.10);
+  --shadow-ambient-color: rgba(0, 0, 0, 0.06);
+  --shadow-thumb: 0 0.5px 3px rgba(0, 0, 0, 0.12);
+  --shadow-soft: 0 8px 24px var(--shadow-soft-color), 0 1px 2px var(--shadow-contact-color);
+  --shadow-island: 0 8px 24px rgba(0, 0, 0, 0.084), 0 1px 3px rgba(0, 0, 0, 0.06);
+
+  /* 6. Semantic & Recorder Island Tokens (EditorDesignTokens.swift:59-61; RecorderSurfaceStyle.swift:32-59) */
+  --editor-amber: #D9943D;
+  --editor-success: #4F8A5C;
+  --editor-recording: #D9473B;
+  --recorder-take-red: #FF453B;
+  --recorder-amber-ink: #8C5714;
+  --recorder-mint: #4DD98C;
+  --recorder-positive-ink: #1A7547;
+  --recorder-destructive-ink: #C22921;
+  --recorder-muted: #5C5C5C;
+  --recorder-faint: #808080;
+  --recorder-silver: rgba(0, 0, 0, 0.06);
+  --recorder-well: rgba(0, 0, 0, 0.08);
+  --recorder-selection: rgba(0, 0, 0, 0.075);
+  --recorder-line: rgba(0, 0, 0, 0.09);
+  --recorder-edge: rgba(0, 0, 0, 0.08);
+
+  /* 7. Timeline Track Palettes (EditorInspectorPalette.swift:76-130) */
+  --waveform-ink: rgba(0, 0, 0, 0.34);
+
+  /* MVP: Zoom Track (青柠绿) */
+  --track-zoom-fill: #99BB81;
+  --track-zoom-stroke: #658D49;
+  --track-zoom-ink: #2B3E1E;
+  --track-zoom-soft: rgba(153, 187, 129, 0.24);
+  --track-zoom-soft-ink: #2B3E1E;
+  --track-zoom-text: #486534;
+
+  /* Reserved: Screen 3D Track (琥珀黄) */
+  --track-screen3d-fill: #BBA881;
+  --track-screen3d-stroke: #8D7749;
+  --track-screen3d-ink: #3E331E;
+  --track-screen3d-soft: rgba(187, 168, 129, 0.24);
+  --track-screen3d-soft-ink: #3E331E;
+  --track-screen3d-text: #655534;
+
+  /* Reserved: Camera Motion (珊瑚橙) */
+  --track-cam-motion-fill: #BB9281;
+  --track-cam-motion-stroke: #8D5D49;
+  --track-cam-motion-ink: #3E271E;
+  --track-cam-motion-soft: rgba(187, 146, 129, 0.24);
+  --track-cam-motion-soft-ink: #3E271E;
+  --track-cam-motion-text: #654334;
+
+  /* Reserved: Overlay / Sticker (青绿) */
+  --track-overlay-fill: #81BBB1;
+  --track-overlay-stroke: #498D82;
+  --track-overlay-ink: #1E3E39;
+  --track-overlay-soft: rgba(129, 187, 177, 0.24);
+  --track-overlay-soft-ink: #1E3E39;
+  --track-overlay-text: #34655D;
+
+  /* Reserved: Camera Sync (玫红) */
+  --track-cam-sync-fill: #BB8194;
+  --track-cam-sync-stroke: #8D4960;
+  --track-cam-sync-ink: #3E1E29;
+  --track-cam-sync-soft: rgba(187, 129, 148, 0.24);
+  --track-cam-sync-soft-ink: #3E1E29;
+  --track-cam-sync-text: #653444;
+
+  /* Reserved: Post-production Material Tracks (视频/动效/字幕/音乐/音效/区域) */
+  --track-video-fill: #81A3BB;
+  --track-video-stroke: #49718D;
+  --track-video-soft: rgba(129, 163, 187, 0.24);
+  --track-video-soft-ink: #1E313E;
+
+  --track-anim-fill: #9981BB;
+  --track-anim-stroke: #65498D;
+  --track-anim-soft: rgba(153, 129, 187, 0.24);
+  --track-anim-soft-ink: #2B1E3E;
+
+  --track-subtitle-fill: #9199AC;
+  --track-subtitle-stroke: #5C657A;
+  --track-subtitle-soft: rgba(145, 153, 172, 0.24);
+  --track-subtitle-soft-ink: #252A37;
+
+  --track-music-fill: #8189BB;
+  --track-music-stroke: #49528D;
+  --track-music-soft: rgba(129, 137, 187, 0.24);
+  --track-music-soft-ink: #1E223E;
+
+  --track-sfx-fill: #BB81AD;
+  --track-sfx-stroke: #8D497C;
+  --track-sfx-soft: rgba(187, 129, 173, 0.24);
+  --track-sfx-soft-ink: #3E1E36;
+
+  --track-region-fill: #B1A28B;
+  --track-region-stroke: #837054;
+  --track-region-soft: rgba(177, 162, 139, 0.24);
+  --track-region-soft-ink: #3C3120;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* 1. Surfaces */
+  --bg-deep: #1B1B1A;
+  --panel-surface: #232322;
+  --panel-raised: #2D2D2B;
+
+  /* 2. Brand Accent & Solid Ink Controls */
+  --accent: #DA7A52;
+  --on-accent-fill: #1B1B1A;
+  --ink: #ECECE9;
+  --on-ink: #1B1B1A;
+  --media-accent: #F1F1EF;
+  --segment-thumb: #3A3A38;
+  --slider-ink: #ECECE9;
+  --slider-thumb: #F3F3F1;
+
+  /* 3. Typography Hierarchy */
+  --text-primary: #ECECE9;
+  --text-secondary: #BEBDB9;
+  --text-tertiary: #A6A5A2;
+  --text-popover-secondary: #A3A29E;
+  --text-destructive: #E0705B;
+
+  /* 4. Chrome Washes, Hairlines & State Washes */
+  --chrome-rgb: 236, 236, 233;
+  --hairline: rgba(236, 236, 233, 0.08);
+  --slider-rail: rgba(236, 236, 233, 0.08);
+  --island-outline: rgba(236, 236, 233, 0.08);
+  --group-surface: rgba(236, 236, 233, 0.035);
+  --card-fill: rgba(236, 236, 233, 0.04);
+  --control-well: rgba(236, 236, 233, 0.055);
+  --selection-wash: rgba(236, 236, 233, 0.10);
+  --wash-hover: rgba(236, 236, 233, 0.07);
+  --wash-open: rgba(236, 236, 233, 0.10);
+  --wash-pressed: rgba(236, 236, 233, 0.12);
+
+  /* 5. Shadows */
+  --shadow-contact-color: rgba(0, 0, 0, 0.50);
+  --shadow-soft-color: rgba(0, 0, 0, 0.45);
+  --shadow-ambient-color: rgba(0, 0, 0, 0.30);
+  --shadow-thumb: 0 0.5px 3px rgba(0, 0, 0, 0.28);
+  --shadow-soft: 0 12px 32px var(--shadow-soft-color), 0 1px 2px var(--shadow-contact-color);
+  --shadow-island: 0 8px 24px rgba(0, 0, 0, 0.24), 0 1px 3px rgba(0, 0, 0, 0.50);
+
+  /* 6. Semantic & Recorder Island Tokens */
+  --recorder-amber-ink: #F2AD47;
+  --recorder-positive-ink: #4DD98C;
+  --recorder-destructive-ink: #FF453B;
+  --recorder-muted: rgba(255, 255, 255, 0.56);
+  --recorder-faint: rgba(255, 255, 255, 0.32);
+  --recorder-silver: rgba(255, 255, 255, 0.06);
+  --recorder-well: rgba(255, 255, 255, 0.08);
+  --recorder-selection: rgba(255, 255, 255, 0.14);
+  --recorder-line: rgba(255, 255, 255, 0.09);
+  --recorder-edge: rgba(255, 255, 255, 0.08);
+
+  /* 7. Timeline Track Palettes */
+  --waveform-ink: rgba(255, 255, 255, 0.40);
+
+  --track-zoom-stroke: #99BB81;
+  --track-zoom-soft: rgba(153, 187, 129, 0.20);
+  --track-zoom-soft-ink: #C0D5B1;
+  --track-zoom-text: #99BB81;
+
+  --track-screen3d-stroke: #BBA881;
+  --track-screen3d-soft: rgba(187, 168, 129, 0.20);
+  --track-screen3d-soft-ink: #D5C9B1;
+  --track-screen3d-text: #BBA881;
+
+  --track-cam-motion-stroke: #BB9281;
+  --track-cam-motion-soft: rgba(187, 146, 129, 0.20);
+  --track-cam-motion-soft-ink: #D5BBB1;
+  --track-cam-motion-text: #BB9281;
+
+  --track-overlay-stroke: #81BBB1;
+  --track-overlay-soft: rgba(129, 187, 177, 0.20);
+  --track-overlay-soft-ink: #B1D5CF;
+  --track-overlay-text: #81BBB1;
+
+  --track-cam-sync-stroke: #BB8194;
+  --track-cam-sync-soft: rgba(187, 129, 148, 0.20);
+  --track-cam-sync-soft-ink: #D5B1BD;
+  --track-cam-sync-text: #BB8194;
+
+  --track-video-stroke: #81A3BB;
+  --track-video-soft: rgba(129, 163, 187, 0.20);
+  --track-video-soft-ink: #B1C6D5;
+
+  --track-anim-stroke: #9981BB;
+  --track-anim-soft: rgba(153, 129, 187, 0.20);
+  --track-anim-soft-ink: #C0B1D5;
+
+  --track-subtitle-stroke: #9199AC;
+  --track-subtitle-soft: rgba(145, 153, 172, 0.20);
+  --track-subtitle-soft-ink: #BBC0CC;
+
+  --track-music-stroke: #8189BB;
+  --track-music-soft: rgba(129, 137, 187, 0.20);
+  --track-music-soft-ink: #B1B6D5;
+
+  --track-sfx-stroke: #BB81AD;
+  --track-sfx-soft: rgba(187, 129, 173, 0.20);
+  --track-sfx-soft-ink: #D5B1CC;
+
+  --track-region-stroke: #B1A28B;
+  --track-region-soft: rgba(177, 162, 139, 0.20);
+  --track-region-soft-ink: #CFC5B7;
+}

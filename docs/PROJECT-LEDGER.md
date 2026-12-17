@@ -1,20 +1,20 @@
 # XStudio 项目研发台账（Project Ledger）
 
-最后更新时间 2026-12-17T12:55:00+08:00
+最后更新时间 2026-12-17T20:24:36+08:00
 唯一数据源 `docs/project-ledger.json`（请通过 `.agents/skills/project-ledger-tracker/scripts/ledger.mjs` 更新，勿手工改表导致不同步）
 
 ## 1. 总体进度与当前位置
 
-- 总体任务进度 `[░░░░░░░░░░░░░░░░░░░░]` 0%（已验收 0 / 共 30 项，进行中 0 项）
-- 当前所处阶段 `P0 契约冻结与底层预研期`（已完成 0 / 5 项，状态为进行中）
-- 下一推荐任务 `P0-T1` 初始化 Tauri 2 + React 19 + TypeScript + Bun 三窗口工程脚手架与 Capabilities 最小权限配置（执行角色 `desktop-build-engineer`，收口总监 `technical-director`）
+- 总体任务进度 `[█████░░░░░░░░░░░░░░░]` 23.3%（已验收 7 / 共 30 项，进行中 0 项）
+- 当前所处阶段 `P1 MVP 核心闭环期`（已完成 2 / 4 项，状态为进行中）
+- 下一推荐任务 `P1-T3` 移植纯算法核心 autoZoomPlanner.ts、pointerTrack.ts 与基础 6 层同源 compositeRenderer.ts（执行角色 `canvas-motion-engineer`，收口总监 `frontend-editor-director`）
 
 ## 2. 八大阶段验收状态总览
 
 | 阶段编号 | 阶段名称 | 阶段类型 | 计划周期 | 任务完成数 | 阶段状态 | 收口负责人 | 验收时间 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `P0` | 契约冻结与底层预研期 (当前阶段) | PM 护航阶段 | 第 1 周 (D1 - D3) | 0 / 5 | 进行中 | `technical-director`, `frontend-editor-director` | 待验收 |
-| `P1` | MVP 核心闭环期 | 指定核心阶段 | 第 1-2 周 (D4 - D10) | 0 / 4 | 待启动 | `technical-director`, `frontend-editor-director` | 待验收 |
+| `P0` | 契约冻结与底层预研期 | PM 护航阶段 | 第 1 周 (D1 - D3) | 5 / 5 | 已验收 | `technical-director`, `frontend-editor-director` | 2026-12-17T15:52:36+08:00 |
+| `P1` | MVP 核心闭环期 (当前阶段) | 指定核心阶段 | 第 1-2 周 (D4 - D10) | 2 / 4 | 进行中 | `technical-director`, `frontend-editor-director` | 待验收 |
 | `P2` | Demo 演示与手感校准期 | 指定核心阶段 | 第 3 周初 (D11 - D12) | 0 / 3 | 待启动 | `product-design-director` | 待验收 |
 | `P3` | 增量功能补齐期 | 指定核心阶段 | 第 3-4 周 (D13 - D20) | 0 / 4 | 待启动 | `product-design-director`, `technical-director`, `frontend-editor-director` | 待验收 |
 | `P4` | 性能与体验优化期 | 指定核心阶段 | 第 5 周 (D21 - D25) | 0 / 4 | 待启动 | `frontend-editor-director`, `technical-director` | 待验收 |
@@ -26,13 +26,13 @@
 
 | 任务 ID | 所属阶段 | 任务名称 | 前置依赖 | 关键路径 | 执行角色 | 收口总监 | 状态 | 验收证据摘要 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `P0-T1` | `P0` | 初始化 Tauri 2 + React 19 + TypeScript + Bun 三窗口工程脚手架与 Capabilities 最小权限配置 | 无 | 是 | `desktop-build-engineer` | `technical-director` | 待启动 | 待提交 |
-| `P0-T2` | `P0` | 冻结共享数据模型（types.ts / schema.rs）、15 类错误码与 21 项 IPC 命令空桩签名 | `P0-T1` | 是 | `timeline-workbench-engineer` | `technical-director` | 待启动 | 待提交 |
-| `P0-T3` | `P0` | 实装并验证透明悬浮窗 WDA_EXCLUDEFROMCAPTURE 回读校验与鼠标穿透共存机制 | `P0-T1` | 是 | `windows-capture-engineer` | `technical-director` | 待启动 | 待提交 |
-| `P0-T4` | `P0` | 实装全局 Windows Job Object 防僵尸进程守护与 256x256 硬件编码器探测 | `P0-T1`, `P0-T2` | 是 | `audio-media-engineer` | `technical-director` | 待启动 | 待提交 |
-| `P0-T5` | `P0` | 落地 DogSC 1:1 浅深色视觉令牌 tokens.css 与阿里巴巴普惠体 3.0 本地字体资源 | `P0-T1` | 否 | `timeline-workbench-engineer` | `product-design-director` | 待启动 | 待提交 |
-| `P1-T1` | `P1` | 实现两阶段零残留倒计时、WGC 首帧锚定 RecordingClock、全屏/单窗口无光标采集与按需鼠标钩子 | `P0-T2`, `P0-T3` | 是 | `windows-capture-engineer` | `technical-director` | 待启动 | 待提交 |
-| `P1-T2` | `P1` | 实现麦克风 25Hz 电平、WASAPI Loopback 静音保活双 WAV 写盘、CFR 实时编码与基础 1080p 导出 | `P0-T2`, `P0-T4`, `P1-T1` | 是 | `audio-media-engineer` | `technical-director` | 待启动 | 待提交 |
+| `P0-T1` | `P0` | 初始化 Tauri 2 + React 19 + TypeScript + Bun 三窗口工程脚手架与 Capabilities 最小权限配置 | 无 | 是 | `desktop-build-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-17T14:18:27+08:00] bun install (exit 0, 73 packages installed in 7.35s); bun run typecheck / tsc --noEmit (exit 0); cargo check --manifest-path src-tauri/Cargo.toml (exit 0, Finished dev profile in 8.63s after adding 32x32 placeholder src-tauri/icons/icon.ico); technical-director read-only review passed. |
+| `P0-T2` | `P0` | 冻结共享数据模型（types.ts / schema.rs）、15 类错误码与 21 项 IPC 命令空桩签名 | `P0-T1` | 是 | `timeline-workbench-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-17T14:31:43+08:00] bun run typecheck (tsc --noEmit, exit 0, 898ms); cargo check --manifest-path src-tauri/Cargo.toml (exit 0, Finished dev profile in 4.27s); cargo test --manifest-path src-tauri/Cargo.toml (exit 0); cargo test --manifest-path src-tauri/Cargo.toml --lib (exit 0, 6 passed, 0 failed); technical-director read-only review: PASS (24 shared types, 15 AppErrorCode variants, 21 IPC stubs registered, 10 backend events aligned). |
+| `P0-T3` | `P0` | 实装并验证透明悬浮窗 WDA_EXCLUDEFROMCAPTURE 回读校验与鼠标穿透共存机制 | `P0-T1` | 是 | `windows-capture-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-17T14:42:32+08:00] cargo check --manifest-path src-tauri/Cargo.toml (exit 0, 0 errors/warnings, 8.44s); cargo test --manifest-path src-tauri/Cargo.toml --lib (exit 0, 9 passed, 0 failed, 3 new window_affinity unit tests); technical-director read-only review passed with 0 blockers; src/ untouched; GUI bun run tauri dev transparency and self-capture stealth visual check pending owner local verification. |
+| `P0-T4` | `P0` | 实装全局 Windows Job Object 防僵尸进程守护与 256x256 硬件编码器探测 | `P0-T1`, `P0-T2` | 是 | `audio-media-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-17T15:27:04+08:00] cargo check exit 0 (0 warnings); cargo test --lib exit 0 (17 passed, 0 failed); 本机 ffmpeg 9.0.2-essentials_build (C:\ProgramData\chocolatey\bin\ffmpeg.exe) 256x256 单帧 1500ms 实测: libx264/libx265 exit 0 (62ms/90ms), nvenc/qsv/amf 非零退出(61-93ms无超时); technical-director 独立只读审查通过(无阻塞项) |
+| `P0-T5` | `P0` | 落地 DogSC 1:1 浅深色视觉令牌 tokens.css 与阿里巴巴普惠体 3.0 本地字体资源 | `P0-T1` | 否 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-17T15:52:36+08:00] src/styles/tokens.css 浅深色变量块与 docs/UI-DESIGN-SPEC.md:141-394 逐行比对 254 行完全一致(TOKENS_EXACT_MATCH)；含 3 条 Alibaba PuHuiTi 3.0 @font-face(400/500/600-900, font-display:block)、--font-ui/--font-mono 与 --space-*/--radius-*/--h-* 令牌。src/styles/global.css 保留 html/body/#root 透明背景，声明 font-synthesis:none、.tabular-nums、.font-mono 及按总监审查意见修正 kbd 为 var(--font-mono)。src/main.tsx 在 global.css 前导入 tokens.css。官方渠道(alibabafonts.com -> fonts.alibabadesign.com)下载解压 3 个 .woff2 至 public/fonts/ 并核验 wOF2 魔数。实测 bun run typecheck exit 0；bun run build exit 0(Vite 6.4.6, index-DGQZEJlf.css 8.52 kB, index-C1VL81jn.js 244.94 kB, 无字体警告)；dist/fonts/ 产出 AlibabaPuHuiTi-3-55-Regular.woff2(5256740 bytes)、AlibabaPuHuiTi-3-65-Medium.woff2(5469328 bytes)、AlibabaPuHuiTi-3-75-SemiBold.woff2(5481108 bytes)。product-design-director 审查结论按清单修改后通过，已按要求修正 global.css:57 并复测通过。 |
+| `P1-T1` | `P1` | 实现两阶段零残留倒计时、WGC 首帧锚定 RecordingClock、全屏/单窗口无光标采集与按需鼠标钩子 | `P0-T2`, `P0-T3` | 是 | `windows-capture-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-17T20:01:40+08:00] cargo check --manifest-path src-tauri/Cargo.toml (exit 0, 0 warnings); cargo test --manifest-path src-tauri/Cargo.toml --lib (exit 0, 30 passed, 0 failed); cargo test --manifest-path src-tauri/Cargo.toml (exit 0, lib 30 passed / main 0 passed / doc-tests 0 passed). 新增 clock.rs、capture/sources.rs、capture/wgc_session.rs、input/{mod,mouse_hook,cursor_probe}.rs 并接入 capture_cmd.rs 与 lib.rs。经 technical-director 复审通过（已修复倒计时旧代状态重置竞态、Recording/Idle 事件乱序窗口、MouseHookHandle::install 超时 join 死锁）。备注：实机 WGC 画面捕获与 100ms 钩子卸载待本地真机核验。 |
+| `P1-T2` | `P1` | 实现麦克风 25Hz 电平、WASAPI Loopback 静音保活双 WAV 写盘、CFR 实时编码与基础 1080p 导出 | `P0-T2`, `P0-T4`, `P1-T1` | 是 | `audio-media-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-17T20:24:36+08:00] cargo check (exit 0, 0 warnings), cargo test --lib (exit 0, 49 passed, 0 failed), cargo test (exit 0, lib 49 + bin 0 + doc 0); technical-director read-only review passed after fixing B1-B3 & NB1-NB4/NB6. Real-device WASAPI mic/loopback, WGC capture, and live FFmpeg encode/export: pending local device verification (待本地真机核验). |
 | `P1-T3` | `P1` | 移植纯算法核心 autoZoomPlanner.ts、pointerTrack.ts 与基础 6 层同源 compositeRenderer.ts | `P0-T2` | 是 | `canvas-motion-engineer` | `frontend-editor-director` | 待启动 | 待提交 |
 | `P1-T4` | `P1` | 开发悬浮录制岛、录制完成卡、基础编辑器时间线切割/波纹删除与显式事务撤销栈并打通端到端联调 | `P0-T5`, `P1-T1`, `P1-T2`, `P1-T3` | 是 | `timeline-workbench-engineer` | `frontend-editor-director` | 待启动 | 待提交 |
 | `P2-T1` | `P2` | 构建内部真机可运行 Demo 测试包并录制三类基准演示样片 | `P1-T4` | 是 | `desktop-build-engineer` | `qa-release-director` | 待启动 | 待提交 |

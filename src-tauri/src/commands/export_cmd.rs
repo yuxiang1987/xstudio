@@ -1,0 +1,107 @@
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+
+use crate::commands::error::{AppError, AppErrorCode};
+use crate::commands::project_cmd::SavedFileResponse;
+use crate::media::export_pipeline::ExportManager;
+use crate::media::hw_probe::EncoderProbeCache;
+use crate::project::schema::{AudioMixConfig, ExportFormat, TimelineClip};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareEncoderReport {
+    pub h264: Vec<String>,
+    pub hevc: Vec<String>,
+    pub preferred_h264: String,
+    pub preferred_hevc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StartExportRequest {
+    pub project_file_path: String,
+    pub output_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub format: ExportFormat,
+    pub total_frames: u64,
+    pub clips: Vec<TimelineClip>,
+    pub audio_mix: AudioMixConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StartExportResponse {
+    pub export_id: String,
+    pub frame_stream_port: u16,
+    pub auth_token: String,
+    pub selected_encoder: String,
+}
+
+#[tauri::command]
+pub async fn probe_hardware_encoders(
+    force_refresh: Option<bool>,
+    cache: tauri::State<'_, EncoderProbeCache>,
+) -> Result<HardwareEncoderReport, AppError> {
+    let cache = cache.inner().clone();
+    let refresh = force_refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || cache.get_or_probe(refresh))
+        .await
+        .map_err(|err| AppError {
+            code: AppErrorCode::EncoderInitFailed,
+            message: "硬件编码器探测任务执行中断".to_string(),
+            detail: Some(err.to_string()),
+        })?
+}
+
+#[tauri::command]
+pub fn start_export_session(
+    app: AppHandle,
+    manager: State<'_, ExportManager>,
+    probe_cache: State<'_, EncoderProbeCache>,
+    request: StartExportRequest,
+) -> Result<StartExportResponse, AppError> {
+    manager.start_session(app, probe_cache.inner(), request)
+}
+
+#[tauri::command]
+pub fn finish_export_session(
+    manager: State<'_, ExportManager>,
+    export_id: String,
+) -> Result<SavedFileResponse, AppError> {
+    manager.finish_session(&export_id)
+}
+
+#[tauri::command]
+pub fn cancel_export_session(
+    manager: State<'_, ExportManager>,
+    export_id: String,
+) -> Result<(), AppError> {
+    manager.cancel_session(&export_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn serializes_hardware_encoder_report_keys() {
+        let report = HardwareEncoderReport {
+            h264: vec!["h264_nvenc".into(), "libx264".into()],
+            hevc: vec!["hevc_nvenc".into()],
+            preferred_h264: "h264_nvenc".into(),
+            preferred_hevc: "hevc_nvenc".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            json!({
+                "h264": ["h264_nvenc", "libx264"],
+                "hevc": ["hevc_nvenc"],
+                "preferredH264": "h264_nvenc",
+                "preferredHevc": "hevc_nvenc"
+            })
+        );
+    }
+}

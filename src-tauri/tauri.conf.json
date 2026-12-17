@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "XStudio",
+  "version": "0.1.0",
+  "identifier": "com.xstudio.desktop",
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bun run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "recorder-island",
+        "visible": false,
+        "width": 480,
+        "height": 360,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "shadow": false,
+        "skipTaskbar": false
+      },
+      {
+        "label": "region-selector",
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      },
+      {
+        "label": "editor-main",
+        "title": "XStudio",
+        "visible": false,
+        "width": 1440,
+        "height": 900,
+        "minWidth": 840,
+        "minHeight": 600,
+        "decorations": true,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$VIDEO/XStudio Projects/**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

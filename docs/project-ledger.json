@@ -1,8 +1,8 @@
 {
   "project": "XStudio",
   "version": "1.0.0",
-  "updatedAt": "2026-12-17T12:55:00+08:00",
-  "currentPhaseId": "P0",
+  "updatedAt": "2026-12-17T20:24:36+08:00",
+  "currentPhaseId": "P1",
   "phases": [
     {
       "id": "P0",
@@ -10,10 +10,13 @@
       "category": "added",
       "schedule": "第 1 周 (D1 - D3)",
       "durationDays": 3,
-      "status": "in_progress",
-      "signOffDirectors": ["technical-director", "frontend-editor-director"],
+      "status": "accepted",
+      "signOffDirectors": [
+        "technical-director",
+        "frontend-editor-director"
+      ],
       "exitGate": "cargo check 与 tsc --noEmit 零报错通过；全屏自录实测悬浮窗 100% 隐身无阴影黑边；强杀主进程实测 ffmpeg 子进程毫秒级自动销毁。",
-      "acceptedAt": null
+      "acceptedAt": "2026-12-17T15:52:36+08:00"
     },
     {
       "id": "P1",
@@ -21,8 +24,11 @@
       "category": "core",
       "schedule": "第 1-2 周 (D4 - D10)",
       "durationDays": 7,
-      "status": "pending",
-      "signOffDirectors": ["technical-director", "frontend-editor-director"],
+      "status": "in_progress",
+      "signOffDirectors": [
+        "technical-director",
+        "frontend-editor-director"
+      ],
       "exitGate": "完成真实 30 秒带系统音与麦克风的屏幕录制，暂停恢复后停止，进入编辑器自动生成缩放块，完成切割与波纹删除并导出音画同步无双光标的 1080p H.264 MP4。",
       "acceptedAt": null
     },
@@ -33,7 +39,9 @@
       "schedule": "第 3 周初 (D11 - D12)",
       "durationDays": 2,
       "status": "pending",
-      "signOffDirectors": ["product-design-director"],
+      "signOffDirectors": [
+        "product-design-director"
+      ],
       "exitGate": "产品设计总监与主人真机试用三类样片，确认 1.60x 运镜倍率、0.70s 推拉速度与光标弹簧跟随自然无眩晕，锁定默认物理手感参数基线。",
       "acceptedAt": null
     },
@@ -44,7 +52,11 @@
       "schedule": "第 3-4 周 (D13 - D20)",
       "durationDays": 8,
       "status": "pending",
-      "signOffDirectors": ["product-design-director", "technical-director", "frontend-editor-director"],
+      "signOffDirectors": [
+        "product-design-director",
+        "technical-director",
+        "frontend-editor-director"
+      ],
       "exitGate": "PRD V1.0 范围矩阵内的 6 大必做子模块与 14 项 Windows 快捷键 100% 落地可用，6 项 Non-Goals 排除项零越界混入。",
       "acceptedAt": null
     },
@@ -55,7 +67,10 @@
       "schedule": "第 5 周 (D21 - D25)",
       "durationDays": 5,
       "status": "pending",
-      "signOffDirectors": ["frontend-editor-director", "technical-director"],
+      "signOffDirectors": [
+        "frontend-editor-director",
+        "technical-director"
+      ],
       "exitGate": "30 分钟长录屏工程预览稳态 60 FPS；4K 60 FPS 导出内存峰值 <= 150MB 且主窗口零卡顿，中途取消 <= 1000ms 清理完毕且零 VideoFrame 显存泄漏。",
       "acceptedAt": null
     },
@@ -66,7 +81,10 @@
       "schedule": "第 6 周前半 (D26 - D28)",
       "durationDays": 3,
       "status": "pending",
-      "signOffDirectors": ["technical-director", "qa-release-director"],
+      "signOffDirectors": [
+        "technical-director",
+        "qa-release-director"
+      ],
       "exitGate": "15 类 AppErrorCode 异常故障注入全部优雅降级或自愈，零崩溃、零损坏容器、零系统鼠标钩子残留。",
       "acceptedAt": null
     },
@@ -77,7 +95,9 @@
       "schedule": "第 6 周后半 - 第 7 周初 (D29 - D32)",
       "durationDays": 4,
       "status": "pending",
-      "signOffDirectors": ["qa-release-director"],
+      "signOffDirectors": [
+        "qa-release-director"
+      ],
       "exitGate": "6 套自动化单测全绿，视听打板音画偏差 < 40ms，ffprobe 与三档高 DPI 靶标像素断言 100% 通过，PRD 21 条 AC 用例全部附实测日志核销。",
       "acceptedAt": null
     },
@@ -88,7 +108,9 @@
       "schedule": "第 7 周后半 (D33 - D35)",
       "durationDays": 3,
       "status": "pending",
-      "signOffDirectors": ["qa-release-director"],
+      "signOffDirectors": [
+        "qa-release-director"
+      ],
       "exitGate": "xstudio.exe 本体 <= 15MB，内置裁剪版 FFmpeg Sidecar 的 NSIS 安装包在无外部 PATH 的非管理员纯净 Windows 沙盒全链路终验通过。",
       "acceptedAt": null
     }
@@ -103,10 +125,16 @@
       "reviewer": "technical-director",
       "dependsOn": [],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:83-185", "docs/TDD.md:202-211", "docs/TDD.md:249-260", "docs/UI-DESIGN-SPEC.md:505-511", "docs/UI-DESIGN-SPEC.md:563-565"],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "specRefs": [
+        "docs/TDD.md:83-185",
+        "docs/TDD.md:202-211",
+        "docs/TDD.md:249-260",
+        "docs/UI-DESIGN-SPEC.md:505-511",
+        "docs/UI-DESIGN-SPEC.md:563-565"
+      ],
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-17T14:18:27+08:00] bun install (exit 0, 73 packages installed in 7.35s); bun run typecheck / tsc --noEmit (exit 0); cargo check --manifest-path src-tauri/Cargo.toml (exit 0, Finished dev profile in 8.63s after adding 32x32 placeholder src-tauri/icons/icon.ico); technical-director read-only review passed.",
+      "completedAt": "2026-12-17T14:18:27+08:00"
     },
     {
       "id": "P0-T2",
@@ -115,12 +143,17 @@
       "summary": "编写前后端严格对齐的 ProjectSchema（*.xstudio/project.xsc）、PointerTrackFile、AppErrorCode 枚举与 21 个 #[tauri::command] 空桩接口，彻底解耦四角色并行开发。",
       "assignee": "timeline-workbench-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P0-T1"],
+      "dependsOn": [
+        "P0-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:443-743", "docs/PRD.md:48, 59-61"],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "specRefs": [
+        "docs/TDD.md:443-743",
+        "docs/PRD.md:48, 59-61"
+      ],
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-17T14:31:43+08:00] bun run typecheck (tsc --noEmit, exit 0, 898ms); cargo check --manifest-path src-tauri/Cargo.toml (exit 0, Finished dev profile in 4.27s); cargo test --manifest-path src-tauri/Cargo.toml (exit 0); cargo test --manifest-path src-tauri/Cargo.toml --lib (exit 0, 6 passed, 0 failed); technical-director read-only review: PASS (24 shared types, 15 AppErrorCode variants, 21 IPC stubs registered, 10 backend events aligned).",
+      "completedAt": "2026-12-17T14:31:43+08:00"
     },
     {
       "id": "P0-T3",
@@ -129,12 +162,17 @@
       "summary": "实现 window_affinity.rs，在窗口首次 show() 前调用 SetWindowDisplayAffinity(0x00000011) 并通过 GetWindowDisplayAffinity 回读校验，结合 Tauri 内置 set_ignore_cursor_events 验证点击穿透不破坏透明合成层且支持托盘降级。",
       "assignee": "windows-capture-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P0-T1"],
+      "dependsOn": [
+        "P0-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:212-248", "docs/PRD.md:142-143, 158"],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "specRefs": [
+        "docs/TDD.md:212-248",
+        "docs/PRD.md:142-143, 158"
+      ],
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-17T14:42:32+08:00] cargo check --manifest-path src-tauri/Cargo.toml (exit 0, 0 errors/warnings, 8.44s); cargo test --manifest-path src-tauri/Cargo.toml --lib (exit 0, 9 passed, 0 failed, 3 new window_affinity unit tests); technical-director read-only review passed with 0 blockers; src/ untouched; GUI bun run tauri dev transparency and self-capture stealth visual check pending owner local verification.",
+      "completedAt": "2026-12-17T14:42:32+08:00"
     },
     {
       "id": "P0-T4",
@@ -143,12 +181,18 @@
       "summary": "实现 ffmpeg_cmd.rs（CREATE_NO_WINDOW + JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 内核绑定）与 hw_probe.rs（单帧 256x256 探测 NVENC/QSV/AMF 可用性并避开 NVENC 146px 下限）。",
       "assignee": "audio-media-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P0-T1", "P0-T2"],
+      "dependsOn": [
+        "P0-T1",
+        "P0-T2"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:880-905", "docs/PRD.md:282-285"],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "specRefs": [
+        "docs/TDD.md:880-905",
+        "docs/PRD.md:282-285"
+      ],
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-17T15:27:04+08:00] cargo check exit 0 (0 warnings); cargo test --lib exit 0 (17 passed, 0 failed); 本机 ffmpeg 9.0.2-essentials_build (C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe) 256x256 单帧 1500ms 实测: libx264/libx265 exit 0 (62ms/90ms), nvenc/qsv/amf 非零退出(61-93ms无超时); technical-director 独立只读审查通过(无阻塞项)",
+      "completedAt": "2026-12-17T15:27:04+08:00"
     },
     {
       "id": "P0-T5",
@@ -157,12 +201,16 @@
       "summary": "将 UI-DESIGN-SPEC.md 中的浅色与深色 CSS 变量完整写入 src/styles/tokens.css，配置 Alibaba PuHuiTi 3.0 三字重本地加载、Cascadia Mono 等宽时码规则及基础控件样式。",
       "assignee": "timeline-workbench-engineer",
       "reviewer": "product-design-director",
-      "dependsOn": ["P0-T1"],
+      "dependsOn": [
+        "P0-T1"
+      ],
       "criticalPath": false,
-      "specRefs": ["docs/UI-DESIGN-SPEC.md:142-460"],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "specRefs": [
+        "docs/UI-DESIGN-SPEC.md:142-460"
+      ],
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-17T15:52:36+08:00] src/styles/tokens.css 浅深色变量块与 docs/UI-DESIGN-SPEC.md:141-394 逐行比对 254 行完全一致(TOKENS_EXACT_MATCH)；含 3 条 Alibaba PuHuiTi 3.0 @font-face(400/500/600-900, font-display:block)、--font-ui/--font-mono 与 --space-*/--radius-*/--h-* 令牌。src/styles/global.css 保留 html/body/#root 透明背景，声明 font-synthesis:none、.tabular-nums、.font-mono 及按总监审查意见修正 kbd 为 var(--font-mono)。src/main.tsx 在 global.css 前导入 tokens.css。官方渠道(alibabafonts.com -> fonts.alibabadesign.com)下载解压 3 个 .woff2 至 public/fonts/ 并核验 wOF2 魔数。实测 bun run typecheck exit 0；bun run build exit 0(Vite 6.4.6, index-DGQZEJlf.css 8.52 kB, index-C1VL81jn.js 244.94 kB, 无字体警告)；dist/fonts/ 产出 AlibabaPuHuiTi-3-55-Regular.woff2(5256740 bytes)、AlibabaPuHuiTi-3-65-Medium.woff2(5469328 bytes)、AlibabaPuHuiTi-3-75-SemiBold.woff2(5481108 bytes)。product-design-director 审查结论按清单修改后通过，已按要求修正 global.css:57 并复测通过。",
+      "completedAt": "2026-12-17T15:52:36+08:00"
     },
     {
       "id": "P1-T1",
@@ -171,12 +219,19 @@
       "summary": "实现 clock.rs、显示器与 >=160x120 顶层窗口枚举、WithoutCursor/WithoutBorder WGC 捕获会话，以及仅在 Recording 态挂载（100ms 停录即卸）的 catch_unwind 安全 WH_MOUSE_LL 轨迹采集。",
       "assignee": "windows-capture-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P0-T2", "P0-T3"],
+      "dependsOn": [
+        "P0-T2",
+        "P0-T3"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:265-360", "docs/TDD.md:418-431", "docs/PRD.md:132-146"],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "specRefs": [
+        "docs/TDD.md:265-360",
+        "docs/TDD.md:418-431",
+        "docs/PRD.md:132-146"
+      ],
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-17T20:01:40+08:00] cargo check --manifest-path src-tauri/Cargo.toml (exit 0, 0 warnings); cargo test --manifest-path src-tauri/Cargo.toml --lib (exit 0, 30 passed, 0 failed); cargo test --manifest-path src-tauri/Cargo.toml (exit 0, lib 30 passed / main 0 passed / doc-tests 0 passed). 新增 clock.rs、capture/sources.rs、capture/wgc_session.rs、input/{mod,mouse_hook,cursor_probe}.rs 并接入 capture_cmd.rs 与 lib.rs。经 technical-director 复审通过（已修复倒计时旧代状态重置竞态、Recording/Idle 事件乱序窗口、MouseHookHandle::install 超时 join 死锁）。备注：实机 WGC 画面捕获与 100ms 钩子卸载待本地真机核验。",
+      "completedAt": "2026-12-17T20:01:40+08:00"
     },
     {
       "id": "P1-T2",
@@ -185,12 +240,20 @@
       "summary": "实现麦克风采集与电平推送、WASAPI 同端点静音渲染保活流加 >=100ms 动态补零双 WAV 落盘、时钟差值驱动 CFR 写入 raw_screen.mp4、project.xsc 原子存取与基础 1080p H.264 离线导出。",
       "assignee": "audio-media-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P0-T2", "P0-T4", "P1-T1"],
+      "dependsOn": [
+        "P0-T2",
+        "P0-T4",
+        "P1-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:360-414", "docs/TDD.md:443-459", "docs/PRD.md:139-141"],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "specRefs": [
+        "docs/TDD.md:360-414",
+        "docs/TDD.md:443-459",
+        "docs/PRD.md:139-141"
+      ],
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-17T20:24:36+08:00] cargo check (exit 0, 0 warnings), cargo test --lib (exit 0, 49 passed, 0 failed), cargo test (exit 0, lib 49 + bin 0 + doc 0); technical-director read-only review passed after fixing B1-B3 & NB1-NB4/NB6. Real-device WASAPI mic/loopback, WGC capture, and live FFmpeg encode/export: pending local device verification (待本地真机核验).",
+      "completedAt": "2026-12-17T20:24:36+08:00"
     },
     {
       "id": "P1-T3",
@@ -199,9 +262,14 @@
       "summary": "在 src/core/ 实现零 DOM 依赖的六步自动缩放规划（含 stopTrigger 条件剔除末次点击、1.60x/0.70s）与 240Hz 零相位双向弹簧（含 ±0.18s 五次多项式点击零残差锚点），并实现单一真源帧合成函数。",
       "assignee": "canvas-motion-engineer",
       "reviewer": "frontend-editor-director",
-      "dependsOn": ["P0-T2"],
+      "dependsOn": [
+        "P0-T2"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:746-786", "docs/TDD.md:823-831"],
+      "specRefs": [
+        "docs/TDD.md:746-786",
+        "docs/TDD.md:823-831"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -213,9 +281,17 @@
       "summary": "实现 RecorderIslandWindow、RecordDoneCard、主编辑器预览舞台、主视频轨与缩放轨、0.60s 保护切割工具 B、波纹删除 Delete 与 beginTransaction/commitTransaction 历史栈，跑通录制到导出闭环。",
       "assignee": "timeline-workbench-engineer",
       "reviewer": "frontend-editor-director",
-      "dependsOn": ["P0-T5", "P1-T1", "P1-T2", "P1-T3"],
+      "dependsOn": [
+        "P0-T5",
+        "P1-T1",
+        "P1-T2",
+        "P1-T3"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:788-807", "docs/PRD.md:41-51, 240-264"],
+      "specRefs": [
+        "docs/TDD.md:788-807",
+        "docs/PRD.md:41-51, 240-264"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -227,9 +303,13 @@
       "summary": "打包免命令行启动的内部 Demo 版本，完成 IDE 代码编写、浏览器多标签演示与密集菜单点击三类真实录屏样片采集。",
       "assignee": "desktop-build-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P1-T4"],
+      "dependsOn": [
+        "P1-T4"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/PROJECT-ROADMAP.md:94-103"],
+      "specRefs": [
+        "docs/PROJECT-ROADMAP.md:94-103"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -241,9 +321,14 @@
       "summary": "实测评估悬浮录制岛低干扰性、自动缩放推进停留拉远节奏、光标平滑跟随观感及双视图切换顺畅度，汇总参数微调清单。",
       "assignee": "desktop-pm",
       "reviewer": "product-design-director",
-      "dependsOn": ["P2-T1"],
+      "dependsOn": [
+        "P2-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/PRD.md:146, 197-201", "docs/UI-DESIGN-SPEC.md:505-540"],
+      "specRefs": [
+        "docs/PRD.md:146, 197-201",
+        "docs/UI-DESIGN-SPEC.md:505-540"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -255,9 +340,13 @@
       "summary": "按 Demo 评审结论微调 smoothness 弹簧映射系数、safeInset (0.12) 与活动顺延静置时长 (0.55s)，冻结 V1.0 核心运镜物理常量。",
       "assignee": "canvas-motion-engineer",
       "reviewer": "product-design-director",
-      "dependsOn": ["P2-T2"],
+      "dependsOn": [
+        "P2-T2"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:759-782"],
+      "specRefs": [
+        "docs/TDD.md:759-782"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -269,9 +358,15 @@
       "summary": "实现单物理显示器 rcMonitor 绑定的 RegionSelectorWindow 与 GetDpiForWindow 裁剪（>=160x120）、管理员窗口 16ms GetCursorPos 穿透补采、未钳制 inBounds 坐标以及 Ctrl+Alt+R/M 作用域热键与冲突查询。",
       "assignee": "windows-capture-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P2-T3"],
+      "dependsOn": [
+        "P2-T3"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:355-359, 424-438", "docs/UI-DESIGN-SPEC.md:542-559", "docs/PRD.md:135, 184-185"],
+      "specRefs": [
+        "docs/TDD.md:355-359, 424-438",
+        "docs/UI-DESIGN-SPEC.md:542-559",
+        "docs/PRD.md:135, 184-185"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -283,9 +378,14 @@
       "summary": "完善画面美化层（8 色板、16:9/9:16/1:1/4:3 变形、20% 最小边长保护、样机外框、3D 矩阵）与光标细节（6 类矢量形态、聚光圆点、最大 9° 速度倾角、0.86 按压缩放、2.0s 静止 200ms 淡出/120ms 淡入）。",
       "assignee": "canvas-motion-engineer",
       "reviewer": "frontend-editor-director",
-      "dependsOn": ["P2-T3"],
+      "dependsOn": [
+        "P2-T3"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:783-785, 817, 823-831", "docs/PRD.md:176-182, 205-220"],
+      "specRefs": [
+        "docs/TDD.md:783-785, 817, 823-831",
+        "docs/PRD.md:176-182, 205-220"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -297,9 +397,14 @@
       "summary": "完成三轨完整交互（标记轨与前后跳转、图景/波形切换、缩放块边缘拖拽与焦点模式、Alt 绕过磁吸、Ctrl+滚轮锚点缩放）、左侧双标签栏、右侧 6 子页+单段缩放页、4 套场景预设、浅深色切换、画布数值胶囊与双向工程切换。",
       "assignee": "timeline-workbench-engineer",
       "reviewer": "product-design-director",
-      "dependsOn": ["P2-T3"],
+      "dependsOn": [
+        "P2-T3"
+      ],
       "criticalPath": false,
-      "specRefs": ["docs/PRD.md:58-62, 240-264, 298-318", "docs/UI-DESIGN-SPEC.md:563-601, 745-765"],
+      "specRefs": [
+        "docs/PRD.md:58-62, 240-264, 298-318",
+        "docs/UI-DESIGN-SPEC.md:563-601, 745-765"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -311,9 +416,14 @@
       "summary": "实现完成卡仅保存有声原片（-c:v copy 秒级混流）、4 种音轨存在性动态滤镜图、乘 micVolume 前的 -35dBFS 原始人声侧链 Ducking 与 -1.0dBTP 限幅、12 组偶数分辨率、全 HEVC -tag:v hvc1 与 256kbps M4A 导出。",
       "assignee": "audio-media-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P2-T3"],
+      "dependsOn": [
+        "P2-T3"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:719, 868-900", "docs/PRD.md:52-57, 274-286"],
+      "specRefs": [
+        "docs/TDD.md:719, 868-900",
+        "docs/PRD.md:52-57, 274-286"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -325,9 +435,14 @@
       "summary": "将 OffscreenCanvas 离线合成移入 Web Worker，接通 Rust FFmpeg 按片段流式解码源帧（及 try/finally videoFrame.close()）与 maxInFlight=2 回环二进制流，确保 4K 60FPS 导出 UI 不卡顿且内存峰值 <= 150MB。",
       "assignee": "canvas-motion-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P3-T2", "P3-T4"],
+      "dependsOn": [
+        "P3-T2",
+        "P3-T4"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:832-867"],
+      "specRefs": [
+        "docs/TDD.md:832-867"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -339,9 +454,14 @@
       "summary": "剥离播放期 React 重渲染树（15Hz 时码节流），实现标尺高频刮擦 Seeking Coalescing、双隐藏流式 <audio> WebAudio 同源侧链压低与 BoundedLruCache(2) 弹簧缓存。",
       "assignee": "canvas-motion-engineer",
       "reviewer": "frontend-editor-director",
-      "dependsOn": ["P3-T2", "P3-T3"],
+      "dependsOn": [
+        "P3-T2",
+        "P3-T3"
+      ],
       "criticalPath": false,
-      "specRefs": ["docs/TDD.md:778, 812-822"],
+      "specRefs": [
+        "docs/TDD.md:778, 812-822"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -353,9 +473,15 @@
       "summary": "在非连续源片段拼接切口前后共 180ms 窗口内使用 SmootherStep 混合两侧光标坐标消除跳变闪现，并将点击涟漪与按压缩放查找严格限制在当前片段 [sourceStart, sourceEnd] 内。",
       "assignee": "canvas-motion-engineer",
       "reviewer": "frontend-editor-director",
-      "dependsOn": ["P3-T2", "P3-T3"],
+      "dependsOn": [
+        "P3-T2",
+        "P3-T3"
+      ],
       "criticalPath": false,
-      "specRefs": ["docs/TDD.md:786", "docs/PRD.md:186"],
+      "specRefs": [
+        "docs/TDD.md:786",
+        "docs/PRD.md:186"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -367,9 +493,14 @@
       "summary": "落实顶栏标题省略号防挤出导出钮、<=1280px 侧栏收起、<1120px Overlay 抽屉侧栏、<580px 播放栏图标化、trackScale 轨道自适应保缩放轨 100% 可见，清理高频拖拽违规 transition 并适配 prefers-reduced-motion。",
       "assignee": "timeline-workbench-engineer",
       "reviewer": "product-design-director",
-      "dependsOn": ["P3-T3"],
+      "dependsOn": [
+        "P3-T3"
+      ],
       "criticalPath": false,
-      "specRefs": ["docs/UI-DESIGN-SPEC.md:602-704", "docs/PRD.md:225, 238, 242"],
+      "specRefs": [
+        "docs/UI-DESIGN-SPEC.md:602-704",
+        "docs/PRD.md:225, 238, 242"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -381,9 +512,14 @@
       "summary": "落地 GetDiskFreeSpaceExW 预检与 3s 录制轮询安全封包、start_export_session 目标路径可写性预检（OutputFileLocked）及启动/载入自动清理 *.xsc.tmp 与 *.part.mp4。",
       "assignee": "windows-capture-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P4-T1"],
+      "dependsOn": [
+        "P4-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:285-287, 458, 725", "docs/PRD.md:156, 292, 294"],
+      "specRefs": [
+        "docs/TDD.md:285-287, 458, 725",
+        "docs/PRD.md:156, 292, 294"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -395,9 +531,15 @@
       "summary": "验证单窗口最小化静态补帧与关闭 1s 自动保存、AUDCLNT_E_DEVICE_INVALIDATED 500ms 重连补零、采集与导出硬编前 5 帧报错透明回退 libx264/libx265 重跑以及 WDA 失败自动收起托盘保护。",
       "assignee": "audio-media-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P3-T1", "P4-T1"],
+      "dependsOn": [
+        "P3-T1",
+        "P4-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:220, 353-354, 363, 415-417, 900", "docs/PRD.md:152-155, 158, 291"],
+      "specRefs": [
+        "docs/TDD.md:220, 353-354, 363, 415-417, 900",
+        "docs/PRD.md:152-155, 158, 291"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -409,9 +551,15 @@
       "summary": "覆盖左/上负物理坐标副屏与四档系统缩放组合，实测检验单屏绑定框选裁剪边缘与归一化光标热点还原零偏移。",
       "assignee": "windows-capture-engineer",
       "reviewer": "technical-director",
-      "dependsOn": ["P3-T1", "P4-T4"],
+      "dependsOn": [
+        "P3-T1",
+        "P4-T4"
+      ],
       "criticalPath": false,
-      "specRefs": ["docs/TDD.md:355-358, 926, 949-955", "docs/PRD.md:157"],
+      "specRefs": [
+        "docs/TDD.md:355-358, 926, 949-955",
+        "docs/PRD.md:157"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -423,9 +571,15 @@
       "summary": "完成 clock.rs、dpi.rs（12 组奇偶边界）、silence_filler.rs（蓝牙 48ms 缓冲）、autoZoomPlanner.test.ts、pointerTrack.test.ts 与 timelineOps.test.ts 全部单测断言。",
       "assignee": "test-media-qa-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P5-T1", "P5-T2", "P5-T3"],
+      "dependsOn": [
+        "P5-T1",
+        "P5-T2",
+        "P5-T3"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:921-931"],
+      "specRefs": [
+        "docs/TDD.md:921-931"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -437,9 +591,13 @@
       "summary": "运行跨越静音与暂停及波纹删除的视听打板测试验证 |pts_v - pts_a| < 40ms，自动化扫描校验 yuv420p、全 HEVC hvc1、moov < mdat、astats Ducking 9~14dB 衰减与同帧 PSNR >= 38dB。",
       "assignee": "test-media-qa-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P6-T1"],
+      "dependsOn": [
+        "P6-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:932-948"],
+      "specRefs": [
+        "docs/TDD.md:932-948"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -451,9 +609,13 @@
       "summary": "自动化解码验证三档 DPI 下洋红越界像素计数严格为 0、矢量光标热点距靶心误差 <= 1.5px，且纯色背景全屏录制下悬浮岛/气泡/Toast 区域最大单通道色差 <= 2。",
       "assignee": "test-media-qa-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P6-T1"],
+      "dependsOn": [
+        "P6-T1"
+      ],
       "criticalPath": false,
-      "specRefs": ["docs/TDD.md:949-959"],
+      "specRefs": [
+        "docs/TDD.md:949-959"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -465,9 +627,14 @@
       "summary": "逐项执行 AC-1.1 至 AC-4D.2 共 21 条验收用例，归档真实运行输出日志并完成缺陷清零与质量总监签字。",
       "assignee": "test-media-qa-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P6-T2", "P6-T3"],
+      "dependsOn": [
+        "P6-T2",
+        "P6-T3"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/PRD.md:321-358"],
+      "specRefs": [
+        "docs/PRD.md:321-358"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -479,9 +646,13 @@
       "summary": "将裁剪后的静态 ffmpeg/ffprobe 放入 src-tauri/binaries/ 并配置 externalBin，复查生产构建无开发回退泄漏且 assetProtocol 与 Capabilities 严格最小化。",
       "assignee": "desktop-build-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P6-T4"],
+      "dependsOn": [
+        "P6-T4"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:249-260, 960-964"],
+      "specRefs": [
+        "docs/TDD.md:249-260, 960-964"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -493,9 +664,13 @@
       "summary": "配置 Cargo.toml [profile.release] 参数完成生产编译，核验主程序体积 <= 15MB 且产出完整 Windows NSIS 安装程序。",
       "assignee": "desktop-build-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P7-T1"],
+      "dependsOn": [
+        "P7-T1"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:965-966"],
+      "specRefs": [
+        "docs/TDD.md:965-966"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null
@@ -507,9 +682,13 @@
       "summary": "在无外部 ffmpeg/rust/node/bun 环境变量的标准用户环境中测试安装、录制、直存原片、剪辑导出、强杀无僵尸进程与卸载清理，冻结 V1.0 Tag。",
       "assignee": "test-media-qa-engineer",
       "reviewer": "qa-release-director",
-      "dependsOn": ["P7-T2"],
+      "dependsOn": [
+        "P7-T2"
+      ],
       "criticalPath": true,
-      "specRefs": ["docs/TDD.md:967-968"],
+      "specRefs": [
+        "docs/TDD.md:967-968"
+      ],
       "status": "pending",
       "evidence": null,
       "completedAt": null

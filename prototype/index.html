@@ -1,0 +1,2148 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XStudio — Windows 录屏与运镜剪辑原型 (MVP 1·3·4)</title>
+<style>
+  :root {
+    --bg-deep: #F2F2F0;
+    --panel-surface: #FAFAF9;
+    --panel-raised: #FFFFFF;
+    --accent: #C4633F;
+    --accent-hover: #B25533;
+    --on-accent: #FFFFFF;
+    --ink: #1C1C1B;
+    --ink-contrast: #FAFAF9;
+    --text-primary: #1C1C1B;
+    --text-secondary: #585755;
+    --text-tertiary: #6F6E6B;
+    --hairline: rgba(28, 28, 27, 0.08);
+    --hairline-strong: rgba(28, 28, 27, 0.14);
+    --control-well: rgba(28, 28, 27, 0.05);
+    --card-fill: rgba(28, 28, 27, 0.035);
+    --hover-fill: rgba(28, 28, 27, 0.06);
+    --shadow-soft: 0 8px 28px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.06);
+    --shadow-island: 0 14px 40px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+    --recording: #D9473B;
+    --amber: #D9943D;
+    --success: #4F8A5C;
+    --zoom-bg: #E7E9DE;
+    --zoom-border: #C5CBB4;
+    --zoom-text: #4C533D;
+    --clip-bg: #FFFFFF;
+    --clip-border: rgba(28, 28, 27, 0.14);
+  }
+
+  [data-theme="dark"] {
+    --bg-deep: #1B1B1A;
+    --panel-surface: #232322;
+    --panel-raised: #2D2D2B;
+    --accent: #DA7A52;
+    --accent-hover: #E58962;
+    --on-accent: #1B1B1A;
+    --ink: #ECECE9;
+    --ink-contrast: #1B1B1A;
+    --text-primary: #ECECE9;
+    --text-secondary: #BEBDB9;
+    --text-tertiary: #969590;
+    --hairline: rgba(236, 236, 233, 0.09);
+    --hairline-strong: rgba(236, 236, 233, 0.16);
+    --control-well: rgba(236, 236, 233, 0.065);
+    --card-fill: rgba(236, 236, 233, 0.04);
+    --hover-fill: rgba(236, 236, 233, 0.09);
+    --shadow-soft: 0 12px 36px rgba(0, 0, 0, 0.45);
+    --shadow-island: 0 18px 48px rgba(0, 0, 0, 0.55);
+    --zoom-bg: rgba(154, 174, 118, 0.16);
+    --zoom-border: rgba(154, 174, 118, 0.36);
+    --zoom-text: #C7D8A8;
+    --clip-bg: #2B2B29;
+    --clip-border: rgba(236, 236, 233, 0.16);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    height: 100%; width: 100%; overflow: hidden;
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    background: var(--bg-deep); color: var(--text-primary);
+    font-size: 12px; -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-variant-numeric: tabular-nums; font-family: "Cascadia Mono", "Consolas", monospace; }
+
+  /* 顶部原型导航栏 */
+  .proto-banner {
+    height: 34px; background: var(--ink); color: var(--ink-contrast);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; font-size: 11px; flex-shrink: 0; z-index: 900;
+  }
+  .proto-banner-left { display: flex; align-items: center; gap: 10px; }
+  .proto-badge {
+    background: var(--accent); color: #fff; font-weight: 600;
+    padding: 2px 7px; border-radius: 4px; font-size: 10px; letter-spacing: 0.3px;
+  }
+  .proto-mode-switch {
+    display: inline-flex; background: rgba(128,128,128,0.22); border-radius: 6px; padding: 2px; gap: 2px;
+  }
+  .proto-mode-btn {
+    border: none; background: transparent; color: inherit; opacity: 0.75;
+    padding: 3px 11px; border-radius: 4px; cursor: pointer; font-size: 11px; font-weight: 500;
+    transition: background 120ms, opacity 120ms;
+  }
+  .proto-mode-btn.active { background: var(--panel-raised); color: var(--text-primary); opacity: 1; }
+  .proto-banner-right { display: flex; align-items: center; gap: 12px; opacity: 0.85; }
+
+  /* 通用图标按钮 */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid transparent; background: transparent; color: var(--text-primary);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500;
+    cursor: pointer; transition: background 80ms, border-color 80ms, opacity 80ms;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--hover-fill); }
+  .btn:active { opacity: 0.8; }
+  .btn.icon-only { width: 28px; height: 28px; padding: 0; }
+  .btn.subtle { background: var(--control-well); }
+  .btn.subtle:hover { background: var(--hover-fill); }
+  .btn.active-tool { background: var(--panel-raised); border-color: var(--hairline-strong); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+  .btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn.danger { color: var(--recording); }
+
+  /* 视图容器 */
+  .app-root { height: calc(100vh - 34px); width: 100%; position: relative; overflow: hidden; }
+  .view-screen { position: absolute; inset: 0; display: none; }
+  .view-screen.active { display: flex; }
+
+  /* ==================== 编辑器视图 ==================== */
+  #editorView { flex-direction: column; background: var(--bg-deep); }
+
+  /* 顶部工具栏 */
+  .topbar {
+    height: 46px; background: var(--panel-surface); border-bottom: 1px solid var(--hairline);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; flex-shrink: 0; gap: 12px;
+  }
+  .topbar-left, .topbar-right { display: flex; align-items: center; gap: 6px; }
+  .brand-dot {
+    width: 18px; height: 18px; border-radius: 5px; background: var(--accent);
+    display: inline-flex; align-items: center; justify-content: center; color: #fff;
+    font-size: 10px; font-weight: 700;
+  }
+  .project-title {
+    font-size: 13px; font-weight: 600; padding: 4px 8px; border-radius: 6px;
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  }
+  .project-title:hover { background: var(--hover-fill); }
+  .divider-v { width: 1px; height: 16px; background: var(--hairline-strong); margin: 0 4px; }
+
+  /* 主体区域：左侧可折叠摘要 + 中间画布 + 右侧检查器 */
+  .workspace-main {
+    flex: 1; min-height: 0; display: flex; overflow: hidden;
+  }
+
+  /* 左侧栏（精简 MVP 信息：工程片段/标记点） */
+  .left-sidebar {
+    width: 224px; background: var(--panel-surface); border-right: 1px solid var(--hairline);
+    display: flex; flex-direction: column; flex-shrink: 0; transition: width 160ms;
+  }
+  .left-sidebar.collapsed { width: 0; border-right: none; overflow: hidden; }
+  .sidebar-tabs {
+    display: flex; padding: 8px 10px; gap: 4px; border-bottom: 1px solid var(--hairline);
+  }
+  .seg-tab {
+    flex: 1; text-align: center; padding: 5px 8px; border-radius: 6px;
+    font-size: 12px; font-weight: 500; color: var(--text-secondary);
+    cursor: pointer; border: none; background: transparent; transition: all 120ms;
+  }
+  .seg-tab.active {
+    background: var(--panel-raised); color: var(--text-primary);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+  }
+  .sidebar-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .side-card {
+    background: var(--panel-raised); border: 1px solid var(--hairline);
+    border-radius: 8px; padding: 10px; cursor: pointer; transition: border-color 100ms;
+  }
+  .side-card:hover { border-color: var(--hairline-strong); }
+  .side-card.selected { border-color: var(--accent); }
+  .side-card-title { font-weight: 600; font-size: 12px; margin-bottom: 3px; display: flex; justify-content: space-between; align-items: center; }
+  .side-card-meta { color: var(--text-tertiary); font-size: 11px; }
+  .tag-pill {
+    font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--control-well); color: var(--text-secondary);
+  }
+
+  /* 中央画布舞台 */
+  .stage-column {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    background: var(--bg-deep); padding: 14px 18px 10px; gap: 10px;
+  }
+  .stage-canvas-wrap {
+    flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+    position: relative;
+  }
+  #previewCanvas {
+    max-width: 100%; max-height: 100%; border-radius: 10px;
+    box-shadow: var(--shadow-soft); background: #0e1726;
+    transition: aspect-ratio 220ms ease;
+  }
+  .stage-hud {
+    position: absolute; top: 10px; left: 10px;
+    background: rgba(28, 28, 27, 0.72); color: #fff; backdrop-filter: blur(8px);
+    padding: 4px 9px; border-radius: 6px; font-size: 11px; pointer-events: none;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .hud-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+  /* 画布下方播放条 */
+  .transport-bar {
+    display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  }
+  .scrub-rail {
+    height: 4px; background: var(--hairline-strong); border-radius: 2px;
+    position: relative; cursor: pointer;
+  }
+  .scrub-fill {
+    position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 2px;
+    width: 0%;
+  }
+  .transport-controls {
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .transport-left, .transport-center, .transport-right {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .play-circle {
+    width: 34px; height: 34px; border-radius: 50%; border: none;
+    background: var(--ink); color: var(--ink-contrast);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: transform 80ms;
+  }
+  .play-circle:hover { transform: scale(1.05); }
+  .play-circle:active { transform: scale(0.96); }
+  .timecode { font-size: 12px; color: var(--text-primary); }
+  .timecode span { color: var(--text-tertiary); }
+  .quality-seg {
+    display: inline-flex; background: var(--control-well); border-radius: 6px; padding: 2px;
+  }
+  .quality-seg button {
+    border: none; background: transparent; color: var(--text-secondary);
+    padding: 3px 8px; border-radius: 4px; font-size: 11px; cursor: pointer;
+  }
+  .quality-seg button.active { background: var(--panel-raised); color: var(--text-primary); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+
+  /* 右侧钻取式检查器 */
+  .inspector {
+    width: 286px; background: var(--panel-surface); border-left: 1px solid var(--hairline);
+    display: flex; flex-direction: column; flex-shrink: 0; overflow: hidden;
+  }
+  .inspector-header {
+    padding: 14px 16px 10px; border-bottom: 1px solid var(--hairline);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .inspector-title-row { display: flex; align-items: center; gap: 6px; }
+  .inspector-title { font-size: 15px; font-weight: 600; }
+  .inspector-subtitle { font-size: 11px; color: var(--text-tertiary); }
+  .inspector-body { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+
+  .scope-card {
+    background: var(--card-fill); border: 1px solid var(--hairline);
+    border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .scope-card-head { display: flex; justify-content: space-between; font-weight: 600; font-size: 12px; }
+  .scope-card-accent { color: var(--accent); font-size: 11px; font-weight: 500; }
+
+  .nav-list { display: flex; flex-direction: column; gap: 2px; }
+  .nav-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 10px; border-radius: 8px; cursor: pointer;
+    transition: background 80ms; border: none; background: transparent; color: var(--text-primary); width: 100%; text-align: left;
+  }
+  .nav-row:hover { background: var(--hover-fill); }
+  .nav-row-left { display: flex; align-items: center; gap: 9px; font-weight: 500; font-size: 12.5px; }
+  .nav-row-right { display: flex; align-items: center; gap: 6px; color: var(--text-tertiary); font-size: 11.5px; }
+  .nav-sep { height: 1px; background: var(--hairline); margin: 6px 0; }
+
+  /* 检查器表单控件 */
+  .prop-group { display: flex; flex-direction: column; gap: 8px; }
+  .prop-group-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+  .prop-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .prop-label { color: var(--text-secondary); font-size: 12px; }
+  .prop-val { color: var(--text-primary); font-size: 11px; min-width: 36px; text-align: right; }
+
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 4px;
+    background: var(--hairline-strong); border-radius: 2px; outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%;
+    background: var(--panel-raised); border: 1.5px solid var(--ink); cursor: pointer;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .toggle {
+    width: 34px; height: 19px; border-radius: 10px; background: var(--hairline-strong);
+    position: relative; cursor: pointer; border: none; transition: background 120ms; flex-shrink: 0;
+  }
+  .toggle::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px;
+    border-radius: 50%; background: #fff; transition: transform 120ms; box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+  }
+  .toggle.on { background: var(--ink); }
+  .toggle.on::after { transform: translateX(15px); }
+
+  .swatch-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .swatch {
+    height: 36px; border-radius: 8px; cursor: pointer; border: 2px solid transparent;
+    transition: transform 80ms, border-color 80ms;
+  }
+  .swatch:hover { transform: scale(1.04); }
+  .swatch.active { border-color: var(--accent); }
+
+  .choice-pills { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .choice-pill {
+    padding: 7px 8px; border-radius: 6px; border: 1px solid var(--hairline);
+    background: var(--panel-raised); color: var(--text-secondary); font-size: 11.5px;
+    cursor: pointer; text-align: center; transition: all 100ms;
+  }
+  .choice-pill.active { border-color: var(--accent); color: var(--text-primary); font-weight: 600; background: var(--card-fill); }
+
+  /* ==================== 底部多轨时间线 ==================== */
+  .timeline-panel {
+    height: 196px; background: var(--panel-surface); border-top: 1px solid var(--hairline);
+    display: flex; flex-direction: column; flex-shrink: 0;
+  }
+  .timeline-toolbar {
+    height: 36px; padding: 0 14px; border-bottom: 1px solid var(--hairline);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .tl-tools-left, .tl-tools-right { display: flex; align-items: center; gap: 6px; }
+
+  .timeline-body { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidden; }
+  .track-headers {
+    width: 112px; border-right: 1px solid var(--hairline); flex-shrink: 0;
+    display: flex; flex-direction: column; background: var(--panel-surface);
+  }
+  .ruler-corner { height: 22px; border-bottom: 1px solid var(--hairline); display: flex; align-items: center; padding: 0 10px; font-size: 10px; color: var(--text-tertiary); }
+  .track-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; border-bottom: 1px solid var(--hairline); color: var(--text-secondary); font-size: 11.5px;
+  }
+  .track-head.h-marker { height: 28px; }
+  .track-head.h-main { height: 66px; }
+  .track-head.h-zoom { height: 38px; }
+
+  .timeline-scroll {
+    flex: 1; overflow-x: auto; overflow-y: hidden; position: relative; background: var(--bg-deep);
+  }
+  .timeline-lanes {
+    position: relative; height: 100%; min-width: 100%;
+  }
+  .time-ruler {
+    height: 22px; border-bottom: 1px solid var(--hairline); position: relative;
+    background: var(--panel-surface); cursor: ew-resize;
+  }
+  .ruler-tick {
+    position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--hairline-strong);
+    padding-left: 4px; font-size: 10px; color: var(--text-tertiary); line-height: 20px;
+    pointer-events: none;
+  }
+  .lane { position: relative; border-bottom: 1px solid var(--hairline); }
+  .lane.h-marker { height: 28px; }
+  .lane.h-main { height: 66px; }
+  .lane.h-zoom { height: 38px; }
+
+  /* 标记点 */
+  .marker-pin {
+    position: absolute; top: 4px; transform: translateX(-50%);
+    height: 20px; padding: 0 7px; border-radius: 4px;
+    background: var(--panel-raised); border: 1px solid var(--accent);
+    color: var(--accent); font-size: 10.5px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    white-space: nowrap;
+  }
+  .marker-pin:hover { background: var(--accent); color: #fff; }
+
+  /* 主视频片段 */
+  .video-clip {
+    position: absolute; top: 5px; height: 56px; border-radius: 7px;
+    background: var(--clip-bg); border: 1.5px solid var(--clip-border);
+    overflow: hidden; cursor: pointer; display: flex; flex-direction: column;
+    transition: border-color 80ms;
+  }
+  .video-clip.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .video-clip.razor-mode { cursor: crosshair; }
+  .clip-thumbs {
+    flex: 1; background: linear-gradient(120deg, #1d3557 0%, #2a4d7d 38%, #457b9d 70%, #1d3557 100%);
+    position: relative; display: flex; align-items: flex-start; justify-content: space-between;
+    padding: 4px 7px; color: #fff; font-size: 10.5px; font-weight: 600;
+  }
+  .clip-badge { background: rgba(0,0,0,0.48); padding: 1px 5px; border-radius: 4px; backdrop-filter: blur(4px); }
+  .clip-wave {
+    height: 16px; background: var(--panel-surface); border-top: 1px solid var(--hairline);
+    display: flex; align-items: center; gap: 2px; padding: 0 4px; overflow: hidden;
+  }
+  .wave-bar { width: 2px; background: var(--text-tertiary); opacity: 0.55; border-radius: 1px; flex-shrink: 0; }
+  .clip-wave.hidden { display: none; }
+
+  /* 缩放片段 */
+  .zoom-block {
+    position: absolute; top: 5px; height: 26px; border-radius: 6px;
+    background: var(--zoom-bg); border: 1.5px solid var(--zoom-border);
+    color: var(--zoom-text); font-size: 11px; font-weight: 600;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 8px; cursor: pointer; overflow: hidden; white-space: nowrap;
+  }
+  .zoom-block.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+  /* 播放头 */
+  .playhead {
+    position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent);
+    z-index: 30; pointer-events: none;
+  }
+  .playhead::before {
+    content: ""; position: absolute; top: 2px; left: -5px; width: 12px; height: 12px;
+    background: var(--accent); border-radius: 3px 3px 6px 6px;
+  }
+
+  /* ==================== 录制模式视图（桌面 + 悬浮岛） ==================== */
+  #recorderView {
+    flex-direction: column; position: relative; overflow: hidden;
+    background:
+      radial-gradient(circle at 18% 22%, rgba(92, 134, 198, 0.35), transparent 48%),
+      radial-gradient(circle at 82% 78%, rgba(196, 99, 63, 0.28), transparent 46%),
+      linear-gradient(135deg, #1b2434 0%, #232c3d 50%, #19202d 100%);
+  }
+  .win-desktop-area {
+    flex: 1; position: relative; padding: 34px 48px 110px; display: flex; gap: 28px; align-items: flex-start;
+  }
+  .mock-win {
+    background: rgba(255, 255, 255, 0.94); color: #1c1c1b; border-radius: 10px;
+    box-shadow: 0 22px 54px rgba(0,0,0,0.34); overflow: hidden;
+    border: 2px solid transparent; transition: border-color 120ms, transform 120ms;
+    position: relative;
+  }
+  .mock-win.selectable { cursor: pointer; }
+  .mock-win.selectable:hover, .mock-win.win-picked { border-color: var(--accent); }
+  .mock-win-bar {
+    height: 32px; background: #f3f3f2; border-bottom: 1px solid rgba(0,0,0,0.08);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 11.5px; font-weight: 600;
+  }
+  .mock-win-ctrl { display: flex; gap: 8px; opacity: 0.55; font-size: 11px; }
+  .mock-win-body { padding: 16px; font-size: 12px; line-height: 1.65; }
+  .win-pick-badge {
+    position: absolute; top: 40px; right: 12px; background: var(--accent); color: #fff;
+    padding: 3px 8px; border-radius: 5px; font-size: 11px; font-weight: 600; display: none;
+  }
+  .mock-win.win-picked .win-pick-badge { display: inline-block; }
+
+  /* 区域框选遮罩 */
+  .region-overlay {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, 0.38);
+    display: none; pointer-events: none; z-index: 15;
+  }
+  .region-overlay.visible { display: block; }
+  .region-box {
+    position: absolute; left: 16%; top: 14%; width: 58%; height: 64%;
+    border: 2px dashed #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
+    border-radius: 6px; pointer-events: auto; cursor: move;
+  }
+  .region-size-tag {
+    position: absolute; top: -28px; left: 0; background: #1c1c1b; color: #fff;
+    padding: 3px 8px; border-radius: 5px; font-size: 11px;
+  }
+
+  /* 悬浮录制岛 */
+  .recorder-island-wrap {
+    position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%);
+    z-index: 40; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .recorder-island {
+    height: 56px; background: var(--panel-raised); color: var(--text-primary);
+    border: 1px solid var(--hairline-strong); border-radius: 16px;
+    box-shadow: var(--shadow-island); padding: 0 8px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .mode-wheel-btn {
+    height: 40px; padding: 0 12px; border-radius: 10px; border: none;
+    background: var(--control-well); color: var(--text-primary);
+    display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: background 100ms;
+  }
+  .mode-wheel-btn:hover { background: var(--hover-fill); }
+  .island-icon-btn {
+    width: 42px; height: 42px; border-radius: 10px; border: none;
+    background: transparent; color: var(--text-secondary);
+    display: inline-flex; align-items: center; justify-content: center; flex-direction: column;
+    cursor: pointer; position: relative; transition: background 80ms, color 80ms;
+  }
+  .island-icon-btn:hover { background: var(--hover-fill); color: var(--text-primary); }
+  .island-icon-btn.on { color: var(--text-primary); }
+  .island-icon-btn.off { color: var(--text-tertiary); opacity: 0.65; }
+  .mic-meter {
+    position: absolute; bottom: 5px; width: 16px; height: 3px; border-radius: 2px;
+    background: var(--hairline-strong); overflow: hidden;
+  }
+  .mic-meter-fill { height: 100%; width: 40%; background: var(--success); transition: width 120ms; }
+  .rec-trigger {
+    width: 42px; height: 42px; border-radius: 11px; border: none;
+    background: rgba(217, 71, 59, 0.12); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: transform 80ms, background 80ms;
+  }
+  .rec-trigger:hover { background: rgba(217, 71, 59, 0.2); transform: scale(1.03); }
+  .rec-dot { width: 18px; height: 18px; border-radius: 50%; background: var(--recording); }
+  .rec-stop-sq { width: 14px; height: 14px; border-radius: 3px; background: var(--recording); }
+
+  .rec-live-pill {
+    display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 13px; font-weight: 600;
+  }
+  .pulse-dot {
+    width: 9px; height: 9px; border-radius: 50%; background: var(--recording);
+    animation: pulse 1.1s infinite;
+  }
+  .pulse-dot.paused { background: var(--amber); animation: none; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* 录制岛弹出面板 */
+  .island-popover {
+    width: 280px; background: var(--panel-raised); color: var(--text-primary);
+    border: 1px solid var(--hairline-strong); border-radius: 12px;
+    box-shadow: var(--shadow-island); padding: 12px; display: none;
+    flex-direction: column; gap: 10px;
+  }
+  .island-popover.open { display: flex; }
+
+  /* 倒计时大字 */
+  .countdown-overlay {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.42); z-index: 80;
+    display: none; align-items: center; justify-content: center; flex-direction: column; gap: 14px; color: #fff;
+  }
+  .countdown-overlay.visible { display: flex; }
+  .countdown-num { font-size: 88px; font-weight: 700; line-height: 1; }
+
+  /* 弹窗（导出、录制完成、快捷键） */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.42); backdrop-filter: blur(4px);
+    display: none; align-items: center; justify-content: center; z-index: 950;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-card {
+    width: 440px; max-width: 92vw; background: var(--panel-raised); color: var(--text-primary);
+    border: 1px solid var(--hairline-strong); border-radius: 12px; box-shadow: var(--shadow-island);
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 14px 16px; border-bottom: 1px solid var(--hairline);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .modal-head h3 { font-size: 14px; font-weight: 600; }
+  .modal-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+  .modal-foot {
+    padding: 12px 16px; border-top: 1px solid var(--hairline);
+    display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+    background: var(--panel-surface);
+  }
+  .progress-track { height: 6px; background: var(--hairline-strong); border-radius: 3px; overflow: hidden; }
+  .progress-bar { height: 100%; width: 0%; background: var(--accent); transition: width 100ms linear; }
+
+  /* 下拉菜单 */
+  .dropdown-wrap { position: relative; }
+  .dropdown-menu {
+    position: absolute; top: 34px; right: 0; width: 210px;
+    background: var(--panel-raised); border: 1px solid var(--hairline-strong);
+    border-radius: 10px; box-shadow: var(--shadow-soft); padding: 6px;
+    display: none; flex-direction: column; gap: 2px; z-index: 200;
+  }
+  .dropdown-menu.open { display: flex; }
+  .dropdown-item {
+    padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 12px;
+    display: flex; justify-content: space-between; align-items: center;
+    border: none; background: transparent; color: var(--text-primary); text-align: left;
+  }
+  .dropdown-item:hover { background: var(--hover-fill); }
+
+  /* Toast 提示 */
+  .toast {
+    position: fixed; bottom: 24px; right: 24px; background: var(--ink); color: var(--ink-contrast);
+    padding: 8px 14px; border-radius: 8px; font-size: 12px; font-weight: 500;
+    box-shadow: var(--shadow-soft); opacity: 0; pointer-events: none;
+    transform: translateY(8px); transition: opacity 150ms, transform 150ms; z-index: 999;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  .kbd {
+    display: inline-block; padding: 1px 5px; font-size: 10.5px; border-radius: 4px;
+    background: var(--control-well); border: 1px solid var(--hairline-strong);
+    color: var(--text-secondary); font-family: "Cascadia Mono", monospace;
+  }
+</style>
+</head>
+<body>
+
+<!-- 顶部原型切换条 -->
+<div class="proto-banner">
+  <div class="proto-banner-left">
+    <span class="proto-badge">XStudio MVP 原型</span>
+    <span>Windows 复刻版（范围：功能 1 采集 · 功能 3 光标/打点 · 功能 4 运镜/剪辑/导出）</span>
+  </div>
+  <div class="proto-mode-switch">
+    <button class="proto-mode-btn active" id="switchRecorderBtn" onclick="setAppMode('recorder')">1. 开头录制（悬浮岛）</button>
+    <button class="proto-mode-btn" id="switchEditorBtn" onclick="setAppMode('editor')">2. 编辑器（多轨工作台）</button>
+  </div>
+  <div class="proto-banner-right">
+    <span>流程：点红点开录 → 停止录制 → 自动进入编辑器剪辑</span>
+  </div>
+</div>
+
+<div class="app-root">
+  <!-- ==================== 模式 1：录制模式 ==================== -->
+  <section id="recorderView" class="view-screen active">
+    <div class="win-desktop-area">
+      <!-- 模拟窗口 A -->
+      <div class="mock-win selectable win-picked" id="mockWin1" style="width: 56%; height: 420px;" onclick="pickWindow('mockWin1', 'VS Code — xstudio')">
+        <div class="mock-win-bar">
+          <span>VS Code — xstudio (src-tauri/src/capture.rs)</span>
+          <div class="mock-win-ctrl"><span>—</span><span>□</span><span>×</span></div>
+        </div>
+        <div class="win-pick-badge">已选中录制窗口</div>
+        <div class="mock-win-body mono" style="background:#1e1e1e; color:#d4d4d4; height: calc(100% - 32px); font-size: 12px;">
+          <div style="color:#6a9955;">// Windows Graphics Capture (WGC) + WASAPI Loopback</div>
+          <div><span style="color:#569cd6;">pub struct</span> <span style="color:#4ec9b0;">CaptureSession</span> {</div>
+          <div style="padding-left:18px;">source: <span style="color:#4ec9b0;">CaptureSource</span>, <span style="color:#6a9955;">// Display | Window | Region</span></div>
+          <div style="padding-left:18px;">system_audio: <span style="color:#569cd6;">bool</span>,</div>
+          <div style="padding-left:18px;">mic_device: <span style="color:#4ec9b0;">Option</span>&lt;<span style="color:#4ec9b0;">String</span>&gt;,</div>
+          <div style="padding-left:18px;">pointer_track: <span style="color:#4ec9b0;">PointerRecorder</span>, <span style="color:#6a9955;">// WH_MOUSE_LL + GetCursorInfo</span></div>
+          <div>}</div>
+          <br />
+          <div style="color:#6a9955;">// 悬浮岛排除录制：SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)</div>
+          <div><span style="color:#569cd6;">pub fn</span> <span style="color:#dcdcaa;">start_recording</span>(&amp;<span style="color:#569cd6;">mut</span> self) -&gt; <span style="color:#4ec9b0;">Result</span>&lt;()&gt; {</div>
+          <div style="padding-left:18px;">self.pointer_track.start_hook()?;</div>
+          <div style="padding-left:18px;">self.wgc_stream.start_60fps()?;</div>
+          <div style="padding-left:18px;"><span style="color:#4ec9b0;">Ok</span>(())</div>
+          <div>}</div>
+        </div>
+      </div>
+
+      <!-- 模拟窗口 B -->
+      <div class="mock-win selectable" id="mockWin2" style="width: 38%; height: 340px; margin-top: 36px;" onclick="pickWindow('mockWin2', 'Edge — 产品文档预览')">
+        <div class="mock-win-bar">
+          <span>Microsoft Edge — XStudio 产品文档</span>
+          <div class="mock-win-ctrl"><span>—</span><span>□</span><span>×</span></div>
+        </div>
+        <div class="win-pick-badge">已选中录制窗口</div>
+        <div class="mock-win-body">
+          <div style="font-size:15px; font-weight:700; margin-bottom:8px;">XStudio Windows MVP</div>
+          <p style="color:#555; margin-bottom:10px;">点击下方悬浮录制岛的红色按钮体验录制流程，录制中支持按 <span class="kbd">Ctrl+Alt+M</span> 打剪辑标记。</p>
+          <div style="padding:10px; border-radius:8px; background:#f4f4f2; font-size:11.5px; color:#444;">
+            当前采集模式：<strong id="desktopModeHint">窗口录制 (VS Code — xstudio)</strong>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 区域框选遮罩 -->
+    <div class="region-overlay" id="regionOverlay">
+      <div class="region-box" id="regionBox" onmousedown="startDragRegion(event)">
+        <div class="region-size-tag mono" id="regionSizeTag">1440 × 900 · 区域录制（按住拖拽移动）</div>
+      </div>
+    </div>
+
+    <!-- 3 秒倒计时遮罩 -->
+    <div class="countdown-overlay" id="countdownOverlay">
+      <div class="countdown-num mono" id="countdownNum">3</div>
+      <div>准备开始录制...</div>
+      <button class="btn" style="background:rgba(255,255,255,0.16); color:#fff;" onclick="cancelCountdown()">取消 (Esc)</button>
+    </div>
+
+    <!-- 悬浮录制岛 -->
+    <div class="recorder-island-wrap">
+      <!-- 弹出配置面板 -->
+      <div class="island-popover" id="islandPopover"></div>
+
+      <!-- 待机态录制岛 -->
+      <div class="recorder-island" id="islandIdle">
+        <button class="island-icon-btn" onclick="setAppMode('editor')" title="打开已有工程进入编辑器">
+          <span>📂</span>
+        </button>
+        <div class="divider-v"></div>
+        <button class="mode-wheel-btn" onclick="cycleCaptureMode()" title="点击切换录制源：全屏 / 窗口 / 区域">
+          <span id="recModeIcon">🪟</span>
+          <span id="recModeLabel">窗口</span>
+          <span style="font-size:10px; opacity:0.55;">⇅</span>
+        </button>
+
+        <button class="island-icon-btn on" id="btnMic" onclick="toggleIslandPopover('mic')" title="麦克风设置">
+          <span>🎙️</span>
+          <div class="mic-meter"><div class="mic-meter-fill" id="micMeterFill"></div></div>
+        </button>
+
+        <button class="island-icon-btn on" id="btnSysAudio" onclick="toggleSysAudio()" title="系统声音（WASAPI 回环）">
+          <span id="sysAudioIcon">🔊</span>
+        </button>
+
+        <button class="island-icon-btn" onclick="toggleIslandPopover('more')" title="录制配置与快捷键">
+          <span style="font-weight:700; letter-spacing:1px;">···</span>
+        </button>
+
+        <button class="rec-trigger" onclick="startRecordingFlow()" title="开始录制 (Ctrl+Alt+R)">
+          <span class="rec-dot"></span>
+        </button>
+      </div>
+
+      <!-- 录制中悬浮条 -->
+      <div class="recorder-island" id="islandRecording" style="display:none;">
+        <div class="rec-live-pill">
+          <span class="pulse-dot" id="recPulseDot"></span>
+          <span class="mono" id="recTimer">00:00.00</span>
+        </div>
+        <div class="divider-v"></div>
+        <button class="btn subtle" id="btnPauseRec" onclick="togglePauseRec()">⏸ 暂停</button>
+        <button class="btn subtle" onclick="addLiveMarker()" title="快捷键 Ctrl+Alt+M">
+          🏷️ 打点 <span class="mono" id="liveMarkerCount">0</span>
+        </button>
+        <button class="rec-trigger" onclick="stopRecordingFlow()" title="停止录制">
+          <span class="rec-stop-sq"></span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 模式 2：编辑器模式 ==================== -->
+  <section id="editorView" class="view-screen">
+    <!-- 顶部标题栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="btn icon-only" onclick="toggleLeftSidebar()" title="展开/收起侧栏">☰</button>
+        <div class="brand-dot">X</div>
+        <div class="project-title" onclick="showToast('工程文件：demo-xstudio.xsc（本地自动保存）')">
+          <span>产品演示 · XStudio MVP</span>
+          <span style="font-size:10px; opacity:0.55;">▾</span>
+        </div>
+        <button class="btn subtle" onclick="setAppMode('recorder')" title="返回悬浮录制岛新建录屏" style="color:var(--recording);">● 新建录制</button>
+        <div class="divider-v"></div>
+        <button class="btn icon-only" onclick="undoAction()" title="撤销 (Ctrl+Z)">↶</button>
+        <button class="btn icon-only" onclick="redoAction()" title="重做 (Ctrl+Y)">↷</button>
+      </div>
+
+      <div class="topbar-right">
+        <div class="dropdown-wrap">
+          <button class="btn subtle" onclick="togglePresetMenu()">✦ 场景预设 ▾</button>
+          <div class="dropdown-menu" id="presetMenu">
+            <button class="dropdown-item" onclick="applyScenePreset('ocean')"><span>深海渐变 · 标准演示</span><span class="tag-pill">16:9</span></button>
+            <button class="dropdown-item" onclick="applyScenePreset('warm')"><span>暖白文档 · 极简清爽</span><span class="tag-pill">16:9</span></button>
+            <button class="dropdown-item" onclick="applyScenePreset('sunset')"><span>落日暖橙 · 3D 透视</span><span class="tag-pill">16:9</span></button>
+            <button class="dropdown-item" onclick="applyScenePreset('vertical')"><span>短视频竖屏 · 自动聚焦</span><span class="tag-pill">9:16</span></button>
+          </div>
+        </div>
+        <button class="btn icon-only" id="themeBtn" onclick="toggleTheme()" title="切换浅色 / 深色主题">☀</button>
+        <button class="btn icon-only" onclick="openModal('shortcutModal')" title="快捷键速查 (Ctrl+/)">⌨</button>
+        <button class="btn primary" onclick="openExportModal()">⬆ 导出</button>
+      </div>
+    </header>
+
+    <!-- 中间三栏工作区 -->
+    <div class="workspace-main">
+      <!-- 左侧栏：片段与标记点 -->
+      <aside class="left-sidebar" id="leftSidebar">
+        <div class="sidebar-tabs">
+          <button class="seg-tab active" id="tabClips" onclick="setLeftTab('clips')">片段</button>
+          <button class="seg-tab" id="tabMarkers" onclick="setLeftTab('markers')">标记点</button>
+          <button class="seg-tab" id="tabCursor" onclick="setLeftTab('cursor')">光标日志</button>
+        </div>
+        <div class="sidebar-body" id="leftSidebarBody"></div>
+      </aside>
+
+      <!-- 中央实时预览舞台 -->
+      <main class="stage-column">
+        <div class="stage-canvas-wrap">
+          <canvas id="previewCanvas" width="1280" height="720"></canvas>
+          <div class="stage-hud mono" id="stageHud">
+            <span class="hud-dot"></span>
+            <span id="hudText">1.00x · 16:9 · 60 FPS</span>
+          </div>
+        </div>
+
+        <div class="transport-bar">
+          <div class="scrub-rail" id="scrubRail" onclick="scrubFromRail(event)">
+            <div class="scrub-fill" id="scrubFill"></div>
+          </div>
+          <div class="transport-controls">
+            <div class="transport-left">
+              <div class="dropdown-wrap">
+                <button class="btn subtle" onclick="cycleAspect()" title="切换画布比例">⬜ <span id="aspectLabel">16:9</span></button>
+              </div>
+              <button class="btn subtle" id="btnTiltQuick" onclick="toggle3DTilt()">◇ 3D 透视</button>
+              <button class="btn subtle" onclick="addZoomAtPlayhead()">＋ 缩放</button>
+            </div>
+
+            <div class="transport-center">
+              <button class="btn icon-only" onclick="jumpMarker(-1)" title="上一标记">⏮</button>
+              <button class="play-circle" id="playBtn" onclick="togglePlay()" title="播放 / 暂停 (Space)">▶</button>
+              <button class="btn icon-only" onclick="jumpMarker(1)" title="下一标记">⏭</button>
+            </div>
+
+            <div class="transport-right">
+              <div class="timecode mono"><strong id="curTimeLabel">00:00.00</strong> <span>/ <span id="totTimeLabel">00:20.00</span></span></div>
+              <div class="quality-seg">
+                <button class="active" onclick="setPreviewQuality(this, '流畅')">流畅</button>
+                <button onclick="setPreviewQuality(this, '原画')">原画</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- 右侧钻取式检查器 -->
+      <aside class="inspector">
+        <div class="inspector-header" id="inspectorHeader"></div>
+        <div class="inspector-body" id="inspectorBody"></div>
+      </aside>
+    </div>
+
+    <!-- 底部多轨时间线 -->
+    <section class="timeline-panel">
+      <div class="timeline-toolbar">
+        <div class="tl-tools-left">
+          <button class="btn active-tool" id="toolSelect" onclick="setEditTool('select')">↖ 选择</button>
+          <button class="btn" id="toolSplit" onclick="setEditTool('split')" title="快捷键 B：在片段上点击切割">✂ 切割</button>
+          <div class="divider-v"></div>
+          <button class="btn" onclick="splitAtPlayhead()" title="在当前播放头切割主轨">分段</button>
+          <button class="btn danger" onclick="deleteSelected()" title="波纹删除选中片段或缩放块 (Delete)">🗑 删除</button>
+          <button class="btn" onclick="addMarkerAtPlayhead()" title="在当前播放头打点 (M)">🏷️ 标记</button>
+        </div>
+
+        <div class="tl-tools-right">
+          <div class="quality-seg">
+            <button class="active" id="viewThumbBtn" onclick="setWaveVisible(false)">图景</button>
+            <button id="viewWaveBtn" onclick="setWaveVisible(true)">波形</button>
+          </div>
+          <button class="btn active-tool" id="snapBtn" onclick="toggleSnap()">🧲 吸附</button>
+          <button class="btn subtle" onclick="autoPlanZooms()" title="依据鼠标点击轨迹自动规划缩放块">✦ 自动规划缩放</button>
+          <div style="display:flex; align-items:center; gap:6px; width:96px;">
+            <span style="color:var(--text-tertiary);">−</span>
+            <input type="range" min="32" max="110" value="56" id="tlZoomSlider" oninput="setTimelineScale(this.value)" />
+            <span style="color:var(--text-tertiary);">+</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="timeline-body">
+        <div class="track-headers">
+          <div class="ruler-corner mono">时间轴</div>
+          <div class="track-head h-marker"><span>🏷️ 标记</span><span class="mono" id="cntMarker">3</span></div>
+          <div class="track-head h-main"><span>🎬 主轨道</span><span class="mono" id="cntClip">3</span></div>
+          <div class="track-head h-zoom"><span>🔍 缩放</span><span class="mono" id="cntZoom">3</span></div>
+        </div>
+
+        <div class="timeline-scroll" id="timelineScroll">
+          <div class="timeline-lanes" id="timelineLanes">
+            <div class="time-ruler" id="timeRuler" onmousedown="startRulerScrub(event)"></div>
+            <div class="lane h-marker" id="laneMarker"></div>
+            <div class="lane h-main" id="laneMain"></div>
+            <div class="lane h-zoom" id="laneZoom"></div>
+            <div class="playhead" id="playhead"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </section>
+</div>
+
+<!-- 导出弹窗 -->
+<div class="modal-backdrop" id="exportModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>导出成片（本机 FFmpeg 硬编管线）</h3>
+      <button class="btn icon-only" onclick="closeModal('exportModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="prop-group">
+        <div class="prop-group-title">输出格式</div>
+        <div class="choice-pills" style="grid-template-columns: repeat(3, 1fr);">
+          <button class="choice-pill active" onclick="selectExportOpt(this, 'format', 'MP4 (H.264)')">MP4 · H.264</button>
+          <button class="choice-pill" onclick="selectExportOpt(this, 'format', 'MP4 (HEVC)')">MP4 · HEVC</button>
+          <button class="choice-pill" onclick="selectExportOpt(this, 'format', 'M4A 音频')">仅音频 M4A</button>
+        </div>
+      </div>
+      <div class="prop-group">
+        <div class="prop-group-title">分辨率与帧率</div>
+        <div class="choice-pills" style="grid-template-columns: repeat(3, 1fr);">
+          <button class="choice-pill active" onclick="selectExportOpt(this, 'res', '1080p')">1080p</button>
+          <button class="choice-pill" onclick="selectExportOpt(this, 'res', '2K')">2K QHD</button>
+          <button class="choice-pill" onclick="selectExportOpt(this, 'res', '4K')">4K UHD</button>
+        </div>
+        <div class="choice-pills" style="margin-top:4px;">
+          <button class="choice-pill" onclick="selectExportOpt(this, 'fps', 30)">30 FPS</button>
+          <button class="choice-pill active" onclick="selectExportOpt(this, 'fps', 60)">60 FPS（丝滑运镜）</button>
+        </div>
+      </div>
+      <div class="scope-card">
+        <div class="scope-card-head">
+          <span>硬件编码器检测</span>
+          <span style="color:var(--success);">NVENC / QSV 可用</span>
+        </div>
+        <div style="color:var(--text-tertiary); font-size:11px;" id="exportSummaryText">
+          预计输出：1920×1080 · 60 FPS · H.264 · 约 14.2 MB
+        </div>
+      </div>
+      <div id="exportProgressArea" style="display:none; flex-direction:column; gap:6px;">
+        <div class="prop-row"><span class="prop-label" id="exportStatusText">正在渲染帧并送入 FFmpeg...</span><span class="mono" id="exportPct">0%</span></div>
+        <div class="progress-track"><div class="progress-bar" id="exportBar"></div></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('exportModal')">取消</button>
+      <button class="btn primary" id="startExportBtn" onclick="runMockExport()">开始导出</button>
+    </div>
+  </div>
+</div>
+
+<!-- 录制完成卡 -->
+<div class="modal-backdrop" id="recordDoneModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>录制已完成</h3>
+      <button class="btn icon-only" onclick="closeModal('recordDoneModal')">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="scope-card">
+        <div class="scope-card-head">
+          <span>采集摘要</span>
+          <span class="mono" id="doneDuration">00:08.40</span>
+        </div>
+        <div style="color:var(--text-secondary); font-size:11.5px; line-height:1.6;" id="doneDetails">
+          画面：WGC 60 FPS · 系统声音 + 麦克风<br />
+          轨迹：已同步捕获 482 条光标采样与 6 次点击事件
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('recordDoneModal')">仅保存原片</button>
+      <button class="btn primary" onclick="enterEditorFromRecording()">进入编辑器自动运镜</button>
+    </div>
+  </div>
+</div>
+
+<!-- 快捷键速查弹窗 -->
+<div class="modal-backdrop" id="shortcutModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>Windows 快捷键速查</h3>
+      <button class="btn icon-only" onclick="closeModal('shortcutModal')">✕</button>
+    </div>
+    <div class="modal-body" style="gap:8px;">
+      <div class="prop-row"><span class="prop-label">开始 / 停止录制（全局）</span><span class="kbd">Ctrl + Alt + R</span></div>
+      <div class="prop-row"><span class="prop-label">录制中打剪辑标记（全局）</span><span class="kbd">Ctrl + Alt + M</span></div>
+      <div class="prop-row"><span class="prop-label">播放 / 暂停预览</span><span class="kbd">Space</span></div>
+      <div class="prop-row"><span class="prop-label">切换切割工具</span><span class="kbd">B</span></div>
+      <div class="prop-row"><span class="prop-label">在播放头添加标记点</span><span class="kbd">M</span></div>
+      <div class="prop-row"><span class="prop-label">波纹删除选中片段</span><span class="kbd">Delete</span></div>
+      <div class="prop-row"><span class="prop-label">撤销 / 重做</span><span class="kbd">Ctrl + Z / Ctrl + Y</span></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn primary" onclick="closeModal('shortcutModal')">知道了</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// ==================== 状态模型（对应未来 RecorderCore） ====================
+const BACKGROUNDS = [
+  { id: 'ocean', name: '深海流体', stops: ['#0F2027', '#203A43', '#2C5364'] },
+  { id: 'cobalt', name: '钴蓝渐变', stops: ['#0B1F4D', '#18479E', '#3A7BD5'] },
+  { id: 'sunset', name: '落日暖橙', stops: ['#2B1B2E', '#8E3A3E', '#DA7A52'] },
+  { id: 'forest', name: '松林青灰', stops: ['#132A24', '#264E46', '#4A7C6F'] },
+  { id: 'warmpaper', name: '暖白纸感', stops: ['#EAE8E1', '#F5F4EF', '#E2DFD6'] },
+  { id: 'slate', name: '石墨深灰', stops: ['#1C1C1E', '#2C2C2E', '#3A3A3C'] },
+  { id: 'violet', name: '暮光紫蓝', stops: ['#1A1334', '#3D2B78', '#6B4C9A'] },
+  { id: 'mint', name: '清雾浅绿', stops: ['#D9E4DC', '#EDF2EE', '#C7D8CD'] },
+];
+
+const state = {
+  appMode: 'recorder',
+  theme: 'light',
+  leftTab: 'clips',
+  inspectorPage: 'overview', // overview | background | layout | frame | cursor | audio | motion | zoomDetail
+  editTool: 'select', // select | split
+  showWave: true,
+  snap: true,
+  pxPerSec: 56,
+  playing: false,
+  currentTime: 3.4,
+  selectedClipId: 'c1',
+  selectedZoomId: null,
+
+  // 画面与运镜参数
+  bgId: 'cobalt',
+  aspect: '16:9',
+  padding: 54,
+  radius: 16,
+  shadow: 38,
+  frameStyle: 'win11', // none | win11 | browser
+  tilt3D: true,
+
+  // 光标参数
+  cursorStyle: 'system', // system | dot | hidden
+  cursorScale: 1.35,
+  clickRipple: true,
+  cursorSmooth: 0.72,
+  autoHideIdle: false,
+
+  // 音频参数
+  sysVolume: 90,
+  micVolume: 100,
+  ducking: true,
+
+  // 轨道数据
+  clips: [
+    { id: 'c1', label: '第 1 段 · 界面总览', duration: 6.2 },
+    { id: 'c2', label: '第 2 段 · 代码演示', duration: 7.4 },
+    { id: 'c3', label: '第 3 段 · 导出设置', duration: 6.4 },
+  ],
+  markers: [
+    { id: 'm1', time: 2.6, label: '重点：开始点击' },
+    { id: 'm2', time: 9.2, label: '口误待剪' },
+    { id: 'm3', time: 15.6, label: '结尾总结' },
+  ],
+  zooms: [
+    { id: 'z1', start: 1.8, end: 5.2, scale: 1.55, mode: 'auto', focusX: 0.32, focusY: 0.38 },
+    { id: 'z2', start: 7.5, end: 11.8, scale: 1.75, mode: 'auto', focusX: 0.66, focusY: 0.52 },
+    { id: 'z3', start: 14.2, end: 17.6, scale: 1.45, mode: 'auto', focusX: 0.50, focusY: 0.44 },
+  ],
+  // 模拟鼠标轨迹关键点（归一化坐标）
+  pointerKeyframes: [
+    { t: 0.0, x: 0.22, y: 0.30, click: false },
+    { t: 2.2, x: 0.30, y: 0.36, click: true },
+    { t: 4.5, x: 0.36, y: 0.42, click: false },
+    { t: 7.8, x: 0.64, y: 0.50, click: true },
+    { t: 10.6, x: 0.70, y: 0.58, click: true },
+    { t: 13.5, x: 0.48, y: 0.44, click: false },
+    { t: 15.0, x: 0.52, y: 0.46, click: true },
+    { t: 20.0, x: 0.76, y: 0.28, click: false },
+  ],
+
+  // 录制状态
+  recModeIdx: 1, // 0 full, 1 window, 2 region
+  recWindowName: 'VS Code — xstudio',
+  recMicOn: true,
+  recSysAudioOn: true,
+  recCountdown: true,
+  recFps: 60,
+  isRecording: false,
+  isPaused: false,
+  recElapsed: 0,
+  liveMarkers: 0,
+
+  // 导出参数
+  exportOpt: { format: 'MP4 (H.264)', res: '1080p', fps: 60 },
+  history: [],
+  future: [],
+};
+
+const REC_MODES = [
+  { key: 'full', icon: '🖥️', label: '全屏' },
+  { key: 'window', icon: '🪟', label: '窗口' },
+  { key: 'region', icon: '⛶', label: '区域' },
+];
+
+function totalDuration() {
+  return Math.max(1, state.clips.reduce((s, c) => s + c.duration, 0));
+}
+
+function fmtTime(sec) {
+  const s = Math.max(0, sec);
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${rem.toFixed(2).padStart(5, '0')}`;
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function snapshotHistory() {
+  state.history.push(JSON.stringify({
+    clips: state.clips, markers: state.markers, zooms: state.zooms,
+    bgId: state.bgId, padding: state.padding, radius: state.radius, aspect: state.aspect,
+  }));
+  if (state.history.length > 30) state.history.shift();
+  state.future = [];
+}
+
+function undoAction() {
+  if (!state.history.length) return showToast('没有可撤销的操作');
+  state.future.push(JSON.stringify({
+    clips: state.clips, markers: state.markers, zooms: state.zooms,
+    bgId: state.bgId, padding: state.padding, radius: state.radius, aspect: state.aspect,
+  }));
+  Object.assign(state, JSON.parse(state.history.pop()));
+  renderAllEditor();
+  showToast('已撤销上一步操作');
+}
+
+function redoAction() {
+  if (!state.future.length) return showToast('没有可重做的操作');
+  state.history.push(JSON.stringify({
+    clips: state.clips, markers: state.markers, zooms: state.zooms,
+    bgId: state.bgId, padding: state.padding, radius: state.radius, aspect: state.aspect,
+  }));
+  Object.assign(state, JSON.parse(state.future.pop()));
+  renderAllEditor();
+  showToast('已重做操作');
+}
+
+// ==================== 模式与主题切换 ====================
+function setAppMode(mode) {
+  state.appMode = mode;
+  document.getElementById('recorderView').classList.toggle('active', mode === 'recorder');
+  document.getElementById('editorView').classList.toggle('active', mode === 'editor');
+  document.getElementById('switchRecorderBtn').classList.toggle('active', mode === 'recorder');
+  document.getElementById('switchEditorBtn').classList.toggle('active', mode === 'editor');
+  if (mode === 'editor') renderAllEditor();
+}
+
+function toggleTheme() {
+  state.theme = state.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', state.theme);
+  document.getElementById('themeBtn').textContent = state.theme === 'light' ? '☀' : '☾';
+}
+
+function toggleLeftSidebar() {
+  document.getElementById('leftSidebar').classList.toggle('collapsed');
+}
+
+// ==================== 录制模式逻辑 ====================
+function cycleCaptureMode() {
+  state.recModeIdx = (state.recModeIdx + 1) % REC_MODES.length;
+  const m = REC_MODES[state.recModeIdx];
+  document.getElementById('recModeIcon').textContent = m.icon;
+  document.getElementById('recModeLabel').textContent = m.label;
+  document.getElementById('regionOverlay').classList.toggle('visible', m.key === 'region');
+  const hint = m.key === 'full' ? '全屏录制（主显示器 2560×1440）'
+    : m.key === 'window' ? `窗口录制 (${state.recWindowName})` : '区域录制 (1440×900)';
+  document.getElementById('desktopModeHint').textContent = hint;
+  closeIslandPopover();
+}
+
+function pickWindow(id, title) {
+  if (REC_MODES[state.recModeIdx].key !== 'window') return;
+  state.recWindowName = title;
+  document.querySelectorAll('.mock-win').forEach(w => w.classList.remove('win-picked'));
+  document.getElementById(id).classList.add('win-picked');
+  document.getElementById('desktopModeHint').textContent = `窗口录制 (${title})`;
+  showToast(`已选中窗口：${title}`);
+}
+
+function toggleSysAudio() {
+  state.recSysAudioOn = !state.recSysAudioOn;
+  const btn = document.getElementById('btnSysAudio');
+  btn.classList.toggle('on', state.recSysAudioOn);
+  btn.classList.toggle('off', !state.recSysAudioOn);
+  document.getElementById('sysAudioIcon').textContent = state.recSysAudioOn ? '🔊' : '🔇';
+  showToast(state.recSysAudioOn ? '已开启系统声音（WASAPI 回环）' : '已关闭系统声音');
+}
+
+let openPopoverKind = null;
+function toggleIslandPopover(kind) {
+  const pop = document.getElementById('islandPopover');
+  if (openPopoverKind === kind) { closeIslandPopover(); return; }
+  openPopoverKind = kind;
+  if (kind === 'mic') {
+    pop.innerHTML = `
+      <div class="prop-group-title">麦克风输入</div>
+      <div class="prop-row">
+        <span class="prop-label">启用麦克风</span>
+        <button class="toggle ${state.recMicOn ? 'on' : ''}" onclick="state.recMicOn=!state.recMicOn; document.getElementById('btnMic').classList.toggle('off', !state.recMicOn); toggleIslandPopover('mic'); toggleIslandPopover('mic');"></button>
+      </div>
+      <div class="choice-pills" style="grid-template-columns:1fr;">
+        <button class="choice-pill active">默认麦克风 · USB 电容麦 (48kHz)</button>
+        <button class="choice-pill">Realtek High Definition Audio</button>
+      </div>
+    `;
+  } else {
+    pop.innerHTML = `
+      <div class="prop-group-title">录制配置</div>
+      <div class="prop-row">
+        <span class="prop-label">开录 3 秒倒计时</span>
+        <button class="toggle ${state.recCountdown ? 'on' : ''}" onclick="state.recCountdown=!state.recCountdown; toggleIslandPopover('more'); toggleIslandPopover('more');"></button>
+      </div>
+      <div class="prop-row">
+        <span class="prop-label">目标帧率</span>
+        <div class="quality-seg">
+          <button class="${state.recFps===30?'active':''}" onclick="state.recFps=30; toggleIslandPopover('more'); toggleIslandPopover('more');">30 FPS</button>
+          <button class="${state.recFps===60?'active':''}" onclick="state.recFps=60; toggleIslandPopover('more'); toggleIslandPopover('more');">60 FPS</button>
+        </div>
+      </div>
+      <div class="prop-row"><span class="prop-label">打点快捷键</span><span class="kbd">Ctrl+Alt+M</span></div>
+      <div class="prop-row"><span class="prop-label">隐身保护</span><span style="color:var(--success);font-size:11px;">WDA 排除录屏已启用</span></div>
+    `;
+  }
+  pop.classList.add('open');
+}
+
+function closeIslandPopover() {
+  openPopoverKind = null;
+  document.getElementById('islandPopover').classList.remove('open');
+}
+
+function startDragRegion(e) {
+  const box = document.getElementById('regionBox');
+  const parent = document.getElementById('regionOverlay').getBoundingClientRect();
+  const rect = box.getBoundingClientRect();
+  const offX = e.clientX - rect.left;
+  const offY = e.clientY - rect.top;
+  const move = (ev) => {
+    const nx = Math.max(0, Math.min(parent.width - rect.width, ev.clientX - parent.left - offX));
+    const ny = Math.max(0, Math.min(parent.height - rect.height, ev.clientY - parent.top - offY));
+    box.style.left = nx + 'px';
+    box.style.top = ny + 'px';
+    document.getElementById('regionSizeTag').textContent =
+      `${Math.round(rect.width)} × ${Math.round(rect.height)} · (${Math.round(nx)}, ${Math.round(ny)})`;
+  };
+  const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+}
+
+// 模拟麦克风电平跳动
+setInterval(() => {
+  const fill = document.getElementById('micMeterFill');
+  if (!fill) return;
+  fill.style.width = state.recMicOn ? `${18 + Math.random() * 72}%` : '0%';
+}, 180);
+
+let countdownTimer = null;
+let recInterval = null;
+function startRecordingFlow() {
+  closeIslandPopover();
+  if (!state.recCountdown) { beginActualRecording(); return; }
+  const overlay = document.getElementById('countdownOverlay');
+  const numEl = document.getElementById('countdownNum');
+  let n = 3;
+  numEl.textContent = n;
+  overlay.classList.add('visible');
+  countdownTimer = setInterval(() => {
+    n--;
+    if (n <= 0) {
+      clearInterval(countdownTimer);
+      overlay.classList.remove('visible');
+      beginActualRecording();
+    } else {
+      numEl.textContent = n;
+    }
+  }, 650);
+}
+
+function cancelCountdown() {
+  clearInterval(countdownTimer);
+  document.getElementById('countdownOverlay').classList.remove('visible');
+}
+
+function beginActualRecording() {
+  state.isRecording = true;
+  state.isPaused = false;
+  state.recElapsed = 0;
+  state.liveMarkers = 0;
+  document.getElementById('liveMarkerCount').textContent = '0';
+  document.getElementById('islandIdle').style.display = 'none';
+  document.getElementById('islandRecording').style.display = 'flex';
+  document.getElementById('btnPauseRec').textContent = '⏸ 暂停';
+  document.getElementById('recPulseDot').classList.remove('paused');
+  recInterval = setInterval(() => {
+    if (!state.isPaused) {
+      state.recElapsed += 0.05;
+      document.getElementById('recTimer').textContent = fmtTime(state.recElapsed);
+    }
+  }, 50);
+}
+
+function togglePauseRec() {
+  state.isPaused = !state.isPaused;
+  document.getElementById('btnPauseRec').textContent = state.isPaused ? '▶ 继续' : '⏸ 暂停';
+  document.getElementById('recPulseDot').classList.toggle('paused', state.isPaused);
+}
+
+function addLiveMarker() {
+  if (!state.isRecording) return;
+  state.liveMarkers++;
+  document.getElementById('liveMarkerCount').textContent = String(state.liveMarkers);
+  showToast(`已打点 #${state.liveMarkers}（${fmtTime(state.recElapsed)}）`);
+}
+
+function stopRecordingFlow() {
+  clearInterval(recInterval);
+  state.isRecording = false;
+  document.getElementById('islandRecording').style.display = 'none';
+  document.getElementById('islandIdle').style.display = 'flex';
+  const dur = Math.max(2.5, state.recElapsed);
+  document.getElementById('doneDuration').textContent = fmtTime(dur);
+  document.getElementById('doneDetails').innerHTML =
+    `画面：WGC ${state.recFps} FPS（${REC_MODES[state.recModeIdx].label}）· ${state.recSysAudioOn ? '系统声音' : '无系统音'} + ${state.recMicOn ? '麦克风' : '无麦克风'}<br />` +
+    `轨迹：已捕获 ${Math.round(dur * 60)} 条光标采样、${Math.max(3, Math.round(dur / 2))} 次点击与 ${state.liveMarkers} 个手动标记`;
+  openModal('recordDoneModal');
+}
+
+function enterEditorFromRecording() {
+  closeModal('recordDoneModal');
+  if (state.liveMarkers > 0) {
+    state.markers.push({ id: 'm' + Date.now(), time: Math.min(totalDuration() - 1, 5.8), label: `新录制标记 (${state.liveMarkers})` });
+  }
+  setAppMode('editor');
+  showToast('已载入新录制工程并自动生成运镜缩放');
+}
+
+// ==================== 编辑器左侧栏 ====================
+function setLeftTab(tab) {
+  state.leftTab = tab;
+  ['clips', 'markers', 'cursor'].forEach(t => {
+    document.getElementById('tab' + t[0].toUpperCase() + t.slice(1)).classList.toggle('active', t === tab);
+  });
+  renderLeftSidebar();
+}
+
+function renderLeftSidebar() {
+  const body = document.getElementById('leftSidebarBody');
+  if (state.leftTab === 'clips') {
+    let cursor = 0;
+    body.innerHTML = state.clips.map((c, idx) => {
+      const start = cursor; cursor += c.duration;
+      return `<div class="side-card ${state.selectedClipId === c.id ? 'selected' : ''}" onclick="selectClip('${c.id}', ${start})">
+        <div class="side-card-title"><span>${c.label}</span><span class="tag-pill mono">${c.duration.toFixed(1)}s</span></div>
+        <div class="side-card-meta mono">${fmtTime(start)} — ${fmtTime(cursor)}</div>
+      </div>`;
+    }).join('');
+  } else if (state.leftTab === 'markers') {
+    body.innerHTML = state.markers.length ? state.markers.map(m => `
+      <div class="side-card" onclick="seekTo(${m.time})">
+        <div class="side-card-title"><span>🏷️ ${m.label}</span><span class="tag-pill mono">${fmtTime(m.time)}</span></div>
+        <div class="side-card-meta">点击跳转到对应时间点</div>
+      </div>
+    `).join('') : '<div style="color:var(--text-tertiary); padding:12px;">暂无标记点，可按 M 键在当前位置打点。</div>';
+  } else {
+    body.innerHTML = state.pointerKeyframes.filter(k => k.click).map((k, i) => `
+      <div class="side-card" onclick="seekTo(${k.t})">
+        <div class="side-card-title"><span>🖱️ 左键点击 #${i + 1}</span><span class="tag-pill mono">${fmtTime(k.t)}</span></div>
+        <div class="side-card-meta mono">坐标 (${Math.round(k.x * 1920)}, ${Math.round(k.y * 1080)}) · 已触发自动缩放</div>
+      </div>
+    `).join('');
+  }
+}
+
+function selectClip(id, startTime) {
+  state.selectedClipId = id;
+  state.selectedZoomId = null;
+  if (typeof startTime === 'number') state.currentTime = startTime;
+  if (state.inspectorPage === 'zoomDetail') state.inspectorPage = 'overview';
+  renderAllEditor();
+}
+
+// ==================== 右侧钻取式检查器 ====================
+function setInspectorPage(page) {
+  state.inspectorPage = page;
+  renderInspector();
+}
+
+function renderInspector() {
+  const head = document.getElementById('inspectorHeader');
+  const body = document.getElementById('inspectorBody');
+  const bgObj = BACKGROUNDS.find(b => b.id === state.bgId) || BACKGROUNDS[0];
+  const frameName = state.frameStyle === 'win11' ? 'Windows 11 窗口' : state.frameStyle === 'browser' ? '极简浏览器' : '无外框';
+  const cursorName = state.cursorStyle === 'system' ? `系统 · ${state.cursorScale.toFixed(1)}x` : state.cursorStyle === 'dot' ? `聚光圆点 · ${state.cursorScale.toFixed(1)}x` : '已隐藏';
+
+  if (state.inspectorPage === 'overview') {
+    head.innerHTML = `
+      <div class="inspector-title">全片设置</div>
+      <div class="inspector-subtitle">外观、光标与运镜实时同步到画布</div>
+    `;
+    body.innerHTML = `
+      <div class="scope-card">
+        <div class="scope-card-head">
+          <span>全片 · ${state.clips.length} 段</span>
+          <span class="mono" style="color:var(--text-tertiary);">${fmtTime(totalDuration())}</span>
+        </div>
+        <div class="scope-card-accent">当前播放头：${fmtTime(state.currentTime)}</div>
+      </div>
+
+      <div class="nav-list">
+        <button class="nav-row" onclick="setInspectorPage('background')">
+          <span class="nav-row-left"><span>🎨</span><span>背景</span></span>
+          <span class="nav-row-right"><span>${bgObj.name}</span><span>›</span></span>
+        </button>
+        <button class="nav-row" onclick="setInspectorPage('layout')">
+          <span class="nav-row-left"><span>📐</span><span>布局</span></span>
+          <span class="nav-row-right"><span>留白 ${state.padding} · 圆角 ${state.radius}</span><span>›</span></span>
+        </button>
+        <button class="nav-row" onclick="setInspectorPage('frame')">
+          <span class="nav-row-left"><span>🪟</span><span>样机外框</span></span>
+          <span class="nav-row-right"><span>${frameName}</span><span>›</span></span>
+        </button>
+        <div class="nav-sep"></div>
+        <button class="nav-row" onclick="setInspectorPage('cursor')">
+          <span class="nav-row-left"><span>🖱️</span><span>光标</span></span>
+          <span class="nav-row-right"><span>${cursorName}</span><span>›</span></span>
+        </button>
+        <button class="nav-row" onclick="setInspectorPage('audio')">
+          <span class="nav-row-left"><span>🔊</span><span>声音</span></span>
+          <span class="nav-row-right"><span>系统 ${state.sysVolume}% · 麦 ${state.micVolume}%</span><span>›</span></span>
+        </button>
+        <div class="nav-sep"></div>
+        <button class="nav-row" onclick="setInspectorPage('motion')">
+          <span class="nav-row-left"><span>🎥</span><span>运镜</span></span>
+          <span class="nav-row-right"><span>缩放 ${state.zooms.length} 处${state.tilt3D ? ' · 3D' : ''}</span><span>›</span></span>
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  const titles = {
+    background: '背景', layout: '布局与圆角', frame: '样机外框',
+    cursor: '光标与点击反馈', audio: '声音混合', motion: '自动运镜与 3D', zoomDetail: '缩放片段设置',
+  };
+  head.innerHTML = `
+    <div class="inspector-title-row">
+      <button class="btn icon-only" onclick="setInspectorPage('overview')">←</button>
+      <div class="inspector-title">${titles[state.inspectorPage]}</div>
+    </div>
+    <div class="inspector-subtitle">点击左上角返回全片设置</div>
+  `;
+
+  if (state.inspectorPage === 'background') {
+    body.innerHTML = `
+      <div class="prop-group">
+        <div class="prop-group-title">预设动态渐变与纯色</div>
+        <div class="swatch-grid">
+          ${BACKGROUNDS.map(b => `
+            <div class="swatch ${state.bgId === b.id ? 'active' : ''}" title="${b.name}"
+              style="background: linear-gradient(135deg, ${b.stops.join(',')});"
+              onclick="state.bgId='${b.id}'; renderInspector();"></div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  } else if (state.inspectorPage === 'layout') {
+    body.innerHTML = `
+      <div class="prop-group">
+        <div class="prop-group-title">画布比例</div>
+        <div class="choice-pills">
+          ${['16:9', '9:16', '1:1', '4:3'].map(a => `
+            <button class="choice-pill ${state.aspect === a ? 'active' : ''}" onclick="setAspect('${a}')">${a}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">画面留白 (Padding)</span><span class="prop-val mono">${state.padding} px</span></div>
+        <input type="range" min="0" max="110" value="${state.padding}" oninput="state.padding=+this.value; renderInspector();" />
+      </div>
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">窗口圆角 (Radius)</span><span class="prop-val mono">${state.radius} px</span></div>
+        <input type="range" min="0" max="32" value="${state.radius}" oninput="state.radius=+this.value; renderInspector();" />
+      </div>
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">阴影深度</span><span class="prop-val mono">${state.shadow}%</span></div>
+        <input type="range" min="0" max="80" value="${state.shadow}" oninput="state.shadow=+this.value; renderInspector();" />
+      </div>
+    `;
+  } else if (state.inspectorPage === 'frame') {
+    body.innerHTML = `
+      <div class="prop-group">
+        <div class="prop-group-title">窗口装饰外框</div>
+        <div class="choice-pills" style="grid-template-columns:1fr;">
+          <button class="choice-pill ${state.frameStyle==='none'?'active':''}" onclick="state.frameStyle='none'; renderInspector();">无外框（纯录屏画面）</button>
+          <button class="choice-pill ${state.frameStyle==='win11'?'active':''}" onclick="state.frameStyle='win11'; renderInspector();">Windows 11 现代标题栏</button>
+          <button class="choice-pill ${state.frameStyle==='browser'?'active':''}" onclick="state.frameStyle='browser'; renderInspector();">极简浏览器顶栏</button>
+        </div>
+      </div>
+    `;
+  } else if (state.inspectorPage === 'cursor') {
+    body.innerHTML = `
+      <div class="prop-group">
+        <div class="prop-group-title">光标样式（独立矢量化重绘）</div>
+        <div class="choice-pills" style="grid-template-columns:repeat(3,1fr);">
+          <button class="choice-pill ${state.cursorStyle==='system'?'active':''}" onclick="state.cursorStyle='system'; renderInspector();">系统箭头</button>
+          <button class="choice-pill ${state.cursorStyle==='dot'?'active':''}" onclick="state.cursorStyle='dot'; renderInspector();">聚光圆点</button>
+          <button class="choice-pill ${state.cursorStyle==='hidden'?'active':''}" onclick="state.cursorStyle='hidden'; renderInspector();">隐藏</button>
+        </div>
+      </div>
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">光标缩放倍率</span><span class="prop-val mono">${state.cursorScale.toFixed(2)}x</span></div>
+        <input type="range" min="0.8" max="2.4" step="0.05" value="${state.cursorScale}" oninput="state.cursorScale=+this.value; renderInspector();" />
+      </div>
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">轨迹平滑滤波</span><span class="prop-val mono">${Math.round(state.cursorSmooth*100)}%</span></div>
+        <input type="range" min="0" max="1" step="0.05" value="${state.cursorSmooth}" oninput="state.cursorSmooth=+this.value; renderInspector();" />
+      </div>
+      <div class="prop-row">
+        <span class="prop-label">点击涟漪反馈</span>
+        <button class="toggle ${state.clickRipple?'on':''}" onclick="state.clickRipple=!state.clickRipple; renderInspector();"></button>
+      </div>
+      <div class="prop-row">
+        <span class="prop-label">静止 2 秒自动隐藏</span>
+        <button class="toggle ${state.autoHideIdle?'on':''}" onclick="state.autoHideIdle=!state.autoHideIdle; renderInspector();"></button>
+      </div>
+    `;
+  } else if (state.inspectorPage === 'audio') {
+    body.innerHTML = `
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">系统声音音量</span><span class="prop-val mono">${state.sysVolume}%</span></div>
+        <input type="range" min="0" max="150" value="${state.sysVolume}" oninput="state.sysVolume=+this.value; renderInspector();" />
+      </div>
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">麦克风人声音量</span><span class="prop-val mono">${state.micVolume}%</span></div>
+        <input type="range" min="0" max="150" value="${state.micVolume}" oninput="state.micVolume=+this.value; renderInspector();" />
+      </div>
+      <div class="prop-row">
+        <span class="prop-label">人声说话时自动压低系统音</span>
+        <button class="toggle ${state.ducking?'on':''}" onclick="state.ducking=!state.ducking; renderInspector();"></button>
+      </div>
+    `;
+  } else if (state.inspectorPage === 'motion') {
+    body.innerHTML = `
+      <div class="prop-row">
+        <span class="prop-label">屏幕 3D 透视姿态</span>
+        <button class="toggle ${state.tilt3D?'on':''}" onclick="state.tilt3D=!state.tilt3D; renderInspector();"></button>
+      </div>
+      <div class="scope-card">
+        <div class="scope-card-head"><span>自动运镜规划</span><span class="mono">${state.zooms.length} 处缩放</span></div>
+        <div style="color:var(--text-tertiary); font-size:11px;">根据鼠标点击密集区间自动插入平滑推进与拉远关键帧。</div>
+        <button class="btn subtle" style="margin-top:6px;" onclick="autoPlanZooms()">✦ 按点击轨迹重新规划</button>
+      </div>
+    `;
+  } else if (state.inspectorPage === 'zoomDetail') {
+    const z = state.zooms.find(item => item.id === state.selectedZoomId);
+    if (!z) { setInspectorPage('overview'); return; }
+    body.innerHTML = `
+      <div class="scope-card">
+        <div class="scope-card-head"><span>缩放片段</span><span class="mono">${fmtTime(z.start)} — ${fmtTime(z.end)}</span></div>
+        <div style="color:var(--text-tertiary); font-size:11px;">可在下方调节此段缩放倍率与跟随模式</div>
+      </div>
+      <div class="prop-group">
+        <div class="prop-row"><span class="prop-label">放大倍率</span><span class="prop-val mono">${z.scale.toFixed(2)}x</span></div>
+        <input type="range" min="1.15" max="2.5" step="0.05" value="${z.scale}" oninput="updateSelectedZoom('scale', +this.value)" />
+      </div>
+      <div class="prop-group">
+        <div class="prop-group-title">焦点模式</div>
+        <div class="choice-pills">
+          <button class="choice-pill ${z.mode==='auto'?'active':''}" onclick="updateSelectedZoom('mode','auto')">自动跟随光标</button>
+          <button class="choice-pill ${z.mode==='fixed'?'active':''}" onclick="updateSelectedZoom('mode','fixed')">固定焦点</button>
+        </div>
+      </div>
+      <button class="btn danger subtle" onclick="deleteSelected()">🗑 删除此缩放片段</button>
+    `;
+  }
+}
+
+function updateSelectedZoom(key, val) {
+  const z = state.zooms.find(i => i.id === state.selectedZoomId);
+  if (!z) return;
+  z[key] = val;
+  renderInspector();
+  renderTimeline();
+}
+
+// ==================== 场景预设与快捷操作 ====================
+function togglePresetMenu() {
+  document.getElementById('presetMenu').classList.toggle('open');
+}
+
+function applyScenePreset(key) {
+  snapshotHistory();
+  document.getElementById('presetMenu').classList.remove('open');
+  if (key === 'ocean') { state.bgId = 'cobalt'; state.aspect = '16:9'; state.padding = 54; state.radius = 16; state.tilt3D = false; state.frameStyle = 'win11'; }
+  if (key === 'warm') { state.bgId = 'warmpaper'; state.aspect = '16:9'; state.padding = 64; state.radius = 18; state.tilt3D = false; state.frameStyle = 'browser'; }
+  if (key === 'sunset') { state.bgId = 'sunset'; state.aspect = '16:9'; state.padding = 58; state.radius = 18; state.tilt3D = true; state.frameStyle = 'win11'; }
+  if (key === 'vertical') { state.bgId = 'violet'; state.aspect = '9:16'; state.padding = 28; state.radius = 14; state.tilt3D = false; state.frameStyle = 'none'; }
+  applyAspectCanvasSize();
+  renderAllEditor();
+  showToast('已应用场预设');
+}
+
+function setAspect(a) {
+  state.aspect = a;
+  applyAspectCanvasSize();
+  renderInspector();
+}
+
+function cycleAspect() {
+  const list = ['16:9', '9:16', '1:1', '4:3'];
+  setAspect(list[(list.indexOf(state.aspect) + 1) % list.length]);
+}
+
+function applyAspectCanvasSize() {
+  const c = document.getElementById('previewCanvas');
+  const map = { '16:9': [1280, 720], '9:16': [640, 1138], '1:1': [800, 800], '4:3': [1024, 768] };
+  const [w, h] = map[state.aspect] || [1280, 720];
+  c.width = w; c.height = h;
+  document.getElementById('aspectLabel').textContent = state.aspect;
+}
+
+function toggle3DTilt() {
+  state.tilt3D = !state.tilt3D;
+  document.getElementById('btnTiltQuick').classList.toggle('active-tool', state.tilt3D);
+  renderInspector();
+}
+
+function setPreviewQuality(btn, label) {
+  btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  showToast(`预览画质已切换为：${label}`);
+}
+
+// ==================== 时间线渲染与剪辑操作 ====================
+function setEditTool(tool) {
+  state.editTool = tool;
+  document.getElementById('toolSelect').classList.toggle('active-tool', tool === 'select');
+  document.getElementById('toolSplit').classList.toggle('active-tool', tool === 'split');
+  renderTimeline();
+}
+
+function setWaveVisible(show) {
+  state.showWave = show;
+  document.getElementById('viewThumbBtn').classList.toggle('active', !show);
+  document.getElementById('viewWaveBtn').classList.toggle('active', show);
+  renderTimeline();
+}
+
+function toggleSnap() {
+  state.snap = !state.snap;
+  document.getElementById('snapBtn').classList.toggle('active-tool', state.snap);
+  showToast(state.snap ? '时间线边缘吸附已开启' : '时间线边缘吸附已关闭');
+}
+
+function setTimelineScale(val) {
+  state.pxPerSec = Number(val);
+  renderTimeline();
+}
+
+function renderTimeline() {
+  const tot = totalDuration();
+  const widthPx = Math.max(document.getElementById('timelineScroll').clientWidth || 800, Math.ceil((tot + 2) * state.pxPerSec));
+  const lanes = document.getElementById('timelineLanes');
+  lanes.style.width = widthPx + 'px';
+
+  // 标尺
+  const ruler = document.getElementById('timeRuler');
+  const step = state.pxPerSec >= 75 ? 1 : 2;
+  let rHtml = '';
+  for (let t = 0; t <= Math.ceil(tot + 1); t += step) {
+    rHtml += `<div class="ruler-tick mono" style="left:${t * state.pxPerSec}px;">0:${String(t).padStart(2, '0')}</div>`;
+  }
+  ruler.innerHTML = rHtml;
+
+  // 标记轨
+  const laneMarker = document.getElementById('laneMarker');
+  laneMarker.innerHTML = state.markers.map(m => `
+    <div class="marker-pin" style="left:${m.time * state.pxPerSec}px;" onclick="seekTo(${m.time})" title="点击跳转到 ${fmtTime(m.time)}">
+      <span>◆</span><span>${m.label}</span>
+    </div>
+  `).join('');
+
+  // 主轨道
+  const laneMain = document.getElementById('laneMain');
+  let offset = 0;
+  laneMain.innerHTML = state.clips.map(c => {
+    const left = offset * state.pxPerSec;
+    const w = Math.max(24, c.duration * state.pxPerSec - 3);
+    const clipStart = offset;
+    offset += c.duration;
+    const barCount = Math.max(8, Math.floor(w / 5));
+    let bars = '';
+    for (let i = 0; i < barCount; i++) {
+      const h = 3 + ((Math.sin(i * 0.9 + clipStart) + 1) * 5.5);
+      bars += `<div class="wave-bar" style="height:${h.toFixed(0)}px;"></div>`;
+    }
+    return `
+      <div class="video-clip ${state.selectedClipId === c.id ? 'selected' : ''} ${state.editTool === 'split' ? 'razor-mode' : ''}"
+        style="left:${left}px; width:${w}px;"
+        onclick="onClipClick(event, '${c.id}', ${clipStart})">
+        <div class="clip-thumbs">
+          <span class="clip-badge">${c.label}</span>
+          <span class="clip-badge mono">${c.duration.toFixed(1)}s</span>
+        </div>
+        <div class="clip-wave ${state.showWave ? '' : 'hidden'}">${bars}</div>
+      </div>
+    `;
+  }).join('');
+
+  // 缩放轨
+  const laneZoom = document.getElementById('laneZoom');
+  laneZoom.innerHTML = state.zooms.map(z => {
+    const left = z.start * state.pxPerSec;
+    const w = Math.max(36, (z.end - z.start) * state.pxPerSec);
+    return `
+      <div class="zoom-block ${state.selectedZoomId === z.id ? 'selected' : ''}"
+        style="left:${left}px; width:${w}px;"
+        onclick="selectZoom('${z.id}')">
+        <span>${z.scale.toFixed(2)}x · ${z.mode === 'auto' ? '自动' : '固定'}</span>
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('cntMarker').textContent = state.markers.length;
+  document.getElementById('cntClip').textContent = state.clips.length;
+  document.getElementById('cntZoom').textContent = state.zooms.length;
+  document.getElementById('totTimeLabel').textContent = fmtTime(tot);
+  updatePlayheadUI();
+}
+
+function onClipClick(e, clipId, clipStart) {
+  if (state.editTool === 'split') {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const clickSec = clipStart + (e.clientX - rect.left) / state.pxPerSec;
+    splitClipAt(clipId, clipStart, clickSec);
+  } else {
+    selectClip(clipId);
+  }
+}
+
+function splitClipAt(clipId, clipStart, splitTime) {
+  const idx = state.clips.findIndex(c => c.id === clipId);
+  if (idx < 0) return;
+  const c = state.clips[idx];
+  const rel = splitTime - clipStart;
+  if (rel < 0.6 || c.duration - rel < 0.6) return showToast('切口过近，片段最短保留 0.6 秒');
+  snapshotHistory();
+  const leftClip = { id: 'c' + Date.now() + 'a', label: c.label + ' (A)', duration: Number(rel.toFixed(2)) };
+  const rightClip = { id: 'c' + Date.now() + 'b', label: c.label + ' (B)', duration: Number((c.duration - rel).toFixed(2)) };
+  state.clips.splice(idx, 1, leftClip, rightClip);
+  state.selectedClipId = rightClip.id;
+  setEditTool('select');
+  renderAllEditor();
+  showToast(`已在 ${fmtTime(splitTime)} 处完成切割`);
+}
+
+function splitAtPlayhead() {
+  let acc = 0;
+  for (const c of state.clips) {
+    if (state.currentTime > acc + 0.6 && state.currentTime < acc + c.duration - 0.6) {
+      splitClipAt(c.id, acc, state.currentTime);
+      return;
+    }
+    acc += c.duration;
+  }
+  showToast('请先将播放头移到片段中间再切割');
+}
+
+function deleteSelected() {
+  if (state.selectedZoomId) {
+    snapshotHistory();
+    state.zooms = state.zooms.filter(z => z.id !== state.selectedZoomId);
+    state.selectedZoomId = null;
+    if (state.inspectorPage === 'zoomDetail') state.inspectorPage = 'overview';
+    renderAllEditor();
+    showToast('已删除选中的缩放片段');
+    return;
+  }
+  if (state.selectedClipId) {
+    if (state.clips.length <= 1) return showToast('至少保留一段主轨道画面');
+    snapshotHistory();
+    state.clips = state.clips.filter(c => c.id !== state.selectedClipId);
+    state.selectedClipId = state.clips[0].id;
+    state.currentTime = Math.min(state.currentTime, totalDuration());
+    renderAllEditor();
+    showToast('已执行波纹删除，后续片段已自动前移');
+  }
+}
+
+function selectZoom(id) {
+  state.selectedZoomId = id;
+  state.selectedClipId = null;
+  const z = state.zooms.find(i => i.id === id);
+  if (z) state.currentTime = (z.start + z.end) / 2;
+  state.inspectorPage = 'zoomDetail';
+  renderAllEditor();
+}
+
+function addZoomAtPlayhead() {
+  snapshotHistory();
+  const s = Math.max(0, state.currentTime);
+  const e = Math.min(totalDuration(), s + 2.8);
+  const id = 'z' + Date.now();
+  state.zooms.push({ id, start: s, end: e, scale: 1.6, mode: 'auto', focusX: 0.5, focusY: 0.45 });
+  selectZoom(id);
+  showToast('已在当前位置添加缩放片段');
+}
+
+function addMarkerAtPlayhead() {
+  snapshotHistory();
+  state.markers.push({ id: 'm' + Date.now(), time: state.currentTime, label: `标记 #${state.markers.length + 1}` });
+  renderAllEditor();
+  showToast(`已在 ${fmtTime(state.currentTime)} 添加标记点`);
+}
+
+function autoPlanZooms() {
+  snapshotHistory();
+  const tot = totalDuration();
+  state.zooms = state.pointerKeyframes.filter(k => k.click && k.t < tot - 1).map((k, idx) => ({
+    id: 'za' + idx + Date.now(),
+    start: Math.max(0.2, k.t - 0.4),
+    end: Math.min(tot - 0.2, k.t + 2.4),
+    scale: 1.6,
+    mode: 'auto',
+    focusX: k.x,
+    focusY: k.y,
+  }));
+  state.selectedZoomId = null;
+  renderAllEditor();
+  showToast(`已依据点击轨迹自动规划 ${state.zooms.length} 处运镜缩放`);
+}
+
+function jumpMarker(dir) {
+  const sorted = [...state.markers].sort((a, b) => a.time - b.time);
+  if (!sorted.length) return;
+  const target = dir > 0
+    ? sorted.find(m => m.time > state.currentTime + 0.05) || sorted[0]
+    : [...sorted].reverse().find(m => m.time < state.currentTime - 0.05) || sorted[sorted.length - 1];
+  seekTo(target.time);
+}
+
+function seekTo(t) {
+  state.currentTime = Math.max(0, Math.min(totalDuration(), t));
+  updatePlayheadUI();
+  renderInspector();
+}
+
+function scrubFromRail(e) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  seekTo(ratio * totalDuration());
+}
+
+function startRulerScrub(e) {
+  const move = (ev) => {
+    const rect = document.getElementById('timeRuler').getBoundingClientRect();
+    const t = Math.max(0, Math.min(totalDuration(), (ev.clientX - rect.left) / state.pxPerSec));
+    state.currentTime = t;
+    updatePlayheadUI();
+  };
+  move(e);
+  const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); };
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+}
+
+function updatePlayheadUI() {
+  const tot = totalDuration();
+  document.getElementById('playhead').style.left = (state.currentTime * state.pxPerSec) + 'px';
+  document.getElementById('scrubFill').style.width = ((state.currentTime / tot) * 100) + '%';
+  document.getElementById('curTimeLabel').textContent = fmtTime(state.currentTime);
+}
+
+function togglePlay() {
+  state.playing = !state.playing;
+  document.getElementById('playBtn').textContent = state.playing ? '⏸' : '▶';
+}
+
+function renderAllEditor() {
+  renderLeftSidebar();
+  renderInspector();
+  renderTimeline();
+}
+
+// ==================== 60FPS Canvas 实时渲染（模拟运镜 + 光标平滑 + 美化） ====================
+function samplePointer(t) {
+  const kfs = state.pointerKeyframes;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    const a = kfs[i], b = kfs[i + 1];
+    if (t >= a.t && t <= b.t) {
+      let u = (t - a.t) / Math.max(0.001, b.t - a.t);
+      // 平滑缓动（对应 cursorSmooth）
+      const ease = u * u * (3 - 2 * u);
+      u = u * (1 - state.cursorSmooth) + ease * state.cursorSmooth;
+      const clickProgress = b.click && (b.t - t) < 0.35 ? (0.35 - (b.t - t)) / 0.35
+        : a.click && (t - a.t) < 0.45 ? (t - a.t) / 0.45 : -1;
+      return { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u, clickProgress };
+    }
+  }
+  const last = kfs[kfs.length - 1];
+  return { x: last.x, y: last.y, clickProgress: -1 };
+}
+
+function evaluateZoom(t, ptr) {
+  let scale = 1.0, fx = 0.5, fy = 0.5;
+  for (const z of state.zooms) {
+    const ramp = 0.45;
+    if (t >= z.start && t <= z.end) {
+      let k = 1;
+      if (t - z.start < ramp) k = (t - z.start) / ramp;
+      else if (z.end - t < ramp) k = (z.end - t) / ramp;
+      k = k * k * (3 - 2 * k);
+      const curScale = 1 + (z.scale - 1) * k;
+      if (curScale > scale) {
+        scale = curScale;
+        fx = z.mode === 'auto' ? ptr.x : z.focusX;
+        fy = z.mode === 'auto' ? ptr.y : z.focusY;
+      }
+    }
+  }
+  return { scale, fx, fy };
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+let lastFrameTs = performance.now();
+function renderCanvasLoop(now) {
+  const dt = Math.min(0.05, (now - lastFrameTs) / 1000);
+  lastFrameTs = now;
+
+  if (state.playing && state.appMode === 'editor') {
+    state.currentTime += dt;
+    if (state.currentTime >= totalDuration()) state.currentTime = 0;
+    updatePlayheadUI();
+  }
+
+  const canvas = document.getElementById('previewCanvas');
+  if (canvas && state.appMode === 'editor') {
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    const t = state.currentTime;
+    const bg = BACKGROUNDS.find(b => b.id === state.bgId) || BACKGROUNDS[0];
+
+    // 1. 背景渐变
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, bg.stops[0]);
+    grad.addColorStop(0.5, bg.stops[1]);
+    grad.addColorStop(1, bg.stops[2]);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // 2. 计算缩放与光标
+    const ptr = samplePointer(t);
+    const z = evaluateZoom(t, ptr);
+    document.getElementById('hudText').textContent =
+      `${z.scale.toFixed(2)}x · ${state.aspect} · ${state.tilt3D ? '3D 透视 · ' : ''}60 FPS`;
+
+    // 3. 应用运镜变换
+    ctx.save();
+    const pad = state.padding * (W / 1280);
+    const cardW = W - pad * 2;
+    const cardH = H - pad * 2;
+    const anchorX = pad + cardW * z.fx;
+    const anchorY = pad + cardH * z.fy;
+
+    ctx.translate(W / 2, H / 2);
+    if (state.tilt3D) {
+      const skew = Math.sin(t * 0.6) * 0.018;
+      ctx.transform(0.97, skew, -0.025, 0.96, 0, 0);
+    }
+    ctx.scale(z.scale, z.scale);
+    ctx.translate(-anchorX, -anchorY);
+
+    // 4. 录屏卡片阴影与裁切
+    ctx.save();
+    ctx.shadowColor = `rgba(0, 0, 0, ${(state.shadow / 100) * 0.65})`;
+    ctx.shadowBlur = state.shadow * 1.1;
+    ctx.shadowOffsetY = state.shadow * 0.35;
+    drawRoundedRect(ctx, pad, pad, cardW, cardH, state.radius);
+    ctx.fillStyle = '#181A20';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    drawRoundedRect(ctx, pad, pad, cardW, cardH, state.radius);
+    ctx.clip();
+
+    // 5. 模拟被录制的桌面应用界面
+    const barH = state.frameStyle === 'none' ? 0 : 34;
+    if (barH > 0) {
+      ctx.fillStyle = state.frameStyle === 'win11' ? '#24262E' : '#2D303A';
+      ctx.fillRect(pad, pad, cardW, barH);
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.font = '600 13px "Segoe UI", sans-serif';
+      ctx.fillText(state.frameStyle === 'win11' ? 'XStudio — CapturePipeline.rs' : 'https://xstudio.app/demo', pad + 16, pad + 21);
+      // Windows 11 右上角窗口按钮
+      if (state.frameStyle === 'win11') {
+        ctx.fillStyle = 'rgba(255,255,255,0.55)';
+        ctx.fillText('—    □    ×', pad + cardW - 86, pad + 21);
+      }
+    }
+
+    // 内部模拟代码 + 交互按钮画面
+    const bodyY = pad + barH;
+    const bodyH = cardH - barH;
+    ctx.fillStyle = '#161922';
+    ctx.fillRect(pad, bodyY, cardW, bodyH);
+
+    // 左侧模拟文件树
+    const sideW = Math.min(220, cardW * 0.24);
+    ctx.fillStyle = '#1D212D';
+    ctx.fillRect(pad, bodyY, sideW, bodyH);
+    const treeItems = ['src-tauri/', '  capture_wgc.rs', '  audio_wasapi.rs', '  mouse_hook.rs', 'src/core/', '  auto_zoom.ts', '  pointer_smooth.ts'];
+    ctx.font = '13px "Cascadia Mono", Consolas, monospace';
+    treeItems.forEach((txt, i) => {
+      const y = bodyY + 34 + i * 28;
+      if (i === 5) {
+        ctx.fillStyle = 'rgba(196, 99, 63, 0.24)';
+        ctx.fillRect(pad + 8, y - 16, sideW - 16, 24);
+      }
+      ctx.fillStyle = i === 5 ? '#F5A687' : 'rgba(235,237,242,0.72)';
+      ctx.fillText(txt, pad + 18, y);
+    });
+
+    // 右侧模拟编辑区卡片
+    const mainX = pad + sideW + 28;
+    ctx.fillStyle = '#ECECE9';
+    ctx.font = '600 20px "Segoe UI", sans-serif';
+    ctx.fillText('自动运镜与光标平滑引擎', mainX, bodyY + 46);
+    ctx.fillStyle = 'rgba(236,236,233,0.58)';
+    ctx.font = '13px "Segoe UI", sans-serif';
+    ctx.fillText('WGC 60 FPS 画面采集 · WH_MOUSE_LL 轨迹记录 · FFmpeg 硬件编码', mainX, bodyY + 72);
+
+    // 模拟高亮按钮与代码块
+    const boxY = bodyY + 96;
+    drawRoundedRect(ctx, mainX, boxY, cardW - sideW - 56, Math.max(120, bodyH - 130), 10);
+    ctx.fillStyle = '#1F2433';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.stroke();
+
+    const lines = [
+      'export function smoothPointer(samples: PointerSample[], factor = 0.72) {',
+      '  return samples.map((s, i) => springInterpolate(samples[i - 1], s, factor));',
+      '}',
+      '',
+      'export function planAutoZoom(clicks: ClickEvent[]) {',
+      '  return clusterClicks(clicks).map(c => ({ scale: 1.6, focus: c.center }));',
+      '}',
+    ];
+    ctx.font = '14px "Cascadia Mono", Consolas, monospace';
+    lines.forEach((ln, i) => {
+      ctx.fillStyle = ln.startsWith('export') ? '#82AAFF' : ln.includes('return') ? '#C3E88D' : '#D6DEEB';
+      ctx.fillText(ln, mainX + 20, boxY + 34 + i * 26);
+    });
+
+    // 6. 绘制矢量化光标与点击涟漪
+    const cx = pad + cardW * ptr.x;
+    const cy = pad + cardH * ptr.y;
+    if (state.clickRipple && ptr.clickProgress >= 0 && ptr.clickProgress <= 1) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 10 + ptr.clickProgress * 34, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(218, 122, 82, ${1 - ptr.clickProgress})`;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+    if (state.cursorStyle !== 'hidden') {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(state.cursorScale, state.cursorScale);
+      if (state.cursorStyle === 'dot') {
+        ctx.beginPath();
+        ctx.arc(0, 0, 11, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(218, 122, 82, 0.88)';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(0, 0); ctx.lineTo(0, 22); ctx.lineTo(6, 17);
+        ctx.lineTo(10, 25); ctx.lineTo(13, 23); ctx.lineTo(9, 15);
+        ctx.lineTo(16, 15); ctx.closePath();
+        ctx.fillStyle = '#111111';
+        ctx.fill();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore(); // clip
+    ctx.restore(); // zoom transform
+  }
+
+  requestAnimationFrame(renderCanvasLoop);
+}
+
+// ==================== 导出与通用弹窗 ====================
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+function openExportModal() {
+  document.getElementById('exportProgressArea').style.display = 'none';
+  document.getElementById('startExportBtn').disabled = false;
+  document.getElementById('startExportBtn').textContent = '开始导出';
+  updateExportSummary();
+  openModal('exportModal');
+}
+
+function selectExportOpt(btn, key, val) {
+  btn.parentElement.querySelectorAll('.choice-pill').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  state.exportOpt[key] = val;
+  updateExportSummary();
+}
+
+function updateExportSummary() {
+  const resMap = { '1080p': '1920×1080', '2K': '2560×1440', '4K': '3840×2160' };
+  const size = state.exportOpt.res === '4K' ? '48.6 MB' : state.exportOpt.res === '2K' ? '26.4 MB' : '14.2 MB';
+  document.getElementById('exportSummaryText').textContent =
+    `预计输出：${resMap[state.exportOpt.res]} · ${state.exportOpt.fps} FPS · ${state.exportOpt.format} · 约 ${size}`;
+}
+
+function runMockExport() {
+  const area = document.getElementById('exportProgressArea');
+  const bar = document.getElementById('exportBar');
+  const pct = document.getElementById('exportPct');
+  const btn = document.getElementById('startExportBtn');
+  area.style.display = 'flex';
+  btn.disabled = true;
+  btn.textContent = '导出中...';
+  let p = 0;
+  const iv = setInterval(() => {
+    p = Math.min(100, p + 8);
+    bar.style.width = p + '%';
+    pct.textContent = p + '%';
+    if (p >= 100) {
+      clearInterval(iv);
+      btn.textContent = '已完成';
+      showToast('导出完成：已保存到 视频/XStudio_Export.mp4');
+      setTimeout(() => closeModal('exportModal'), 650);
+    }
+  }, 90);
+}
+
+// 键盘快捷键
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'm') {
+    e.preventDefault();
+    if (state.appMode === 'recorder' && state.isRecording) addLiveMarker();
+    else addMarkerAtPlayhead();
+    return;
+  }
+  if (e.code === 'Space' && state.appMode === 'editor') { e.preventDefault(); togglePlay(); }
+  if (e.key.toLowerCase() === 'b' && state.appMode === 'editor') setEditTool(state.editTool === 'split' ? 'select' : 'split');
+  if (e.key.toLowerCase() === 'm' && state.appMode === 'editor') addMarkerAtPlayhead();
+  if (e.key === 'Delete' && state.appMode === 'editor') deleteSelected();
+  if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undoAction(); }
+  if (e.ctrlKey && e.key.toLowerCase() === 'y') { e.preventDefault(); redoAction(); }
+  if (e.ctrlKey && e.key === '/') { e.preventDefault(); openModal('shortcutModal'); }
+  if (e.key === 'Escape') {
+    cancelCountdown();
+    closeIslandPopover();
+    ['exportModal', 'recordDoneModal', 'shortcutModal'].forEach(closeModal);
+  }
+});
+
+// 初始化
+applyAspectCanvasSize();
+renderAllEditor();
+requestAnimationFrame(renderCanvasLoop);
+</script>
+</body>
+</html>

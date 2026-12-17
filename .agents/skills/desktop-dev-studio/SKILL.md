@@ -36,6 +36,8 @@ description: >-
 2. **事后交付收口门禁（Delivery & Sign-off Gate）**
    - 执行角色完成代码、原型或测试用例后，由本域总监对照该域《收口核查清单》逐项核对证据（编译退出码、单元测试结果、`git diff` 改动范围、成片 `ffprobe` 参数）。
    - 未提供实测证据或夹带无关改动的交付物一律退回；本域总监收口通过后，最终版本由 `qa-release-director` 完成整体验收准出，再由总协调向用户汇报。
+3. **项目台账同步门禁（Project Ledger Gate）**
+   - 凡调用本技能开发具体任务时，必须同步激活 [project-ledger-tracker](../project-ledger-tracker/SKILL.md) 技能：在派发子 Agent 前通过 `ledger.mjs` 读取 `docs/project-ledger.json` 校验前置依赖并标记 `start`，在本域总监收口验收通过后调用 `ledger.mjs complete` 写入实测证据并同步刷新 `docs/PROJECT-LEDGER.md`。
 
 ## 三、子 Agent 实例化与派发规程
 

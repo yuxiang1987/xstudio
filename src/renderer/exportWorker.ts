@@ -8,7 +8,16 @@ import type { PointerTrackFile, ProjectSchema } from '../core/types';
 import { evaluateZoomState } from '../core/zoomInterpolator';
 import { renderCompositeFrame } from './compositeRenderer';
 
-const MAX_IN_FLIGHT = 2;
+export const DEFAULT_MAX_IN_FLIGHT = 2;
+export const LARGE_FRAME_THRESHOLD_BYTES = 16 * 1024 * 1024;
+
+/**
+ * 动态计算前端在途帧并发上限，与 Rust 侧 `compute_export_buffer_budget` 保持一致。
+ * 4K（约 31.64 MiB/帧）场景收敛为 1，避免多帧 RGBA 同时滞留前端堆内存。
+ */
+export function resolveMaxInFlight(frameBytes: number): number {
+  return frameBytes > LARGE_FRAME_THRESHOLD_BYTES ? 1 : DEFAULT_MAX_IN_FLIGHT;
+}
 
 export type ExportWorkerCommand =
   | {
@@ -35,10 +44,12 @@ interface MinimalWorkerScope {
   onmessage: ((event: MessageEvent<ExportWorkerCommand>) => void) | null;
 }
 
-const workerScope = self as unknown as MinimalWorkerScope;
+const workerScope =
+  typeof self !== 'undefined' ? (self as unknown as MinimalWorkerScope) : null;
 
 let activeAbort: AbortController | null = null;
 let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+let activeFrameReader: ExactFrameStreamReader | null = null;
 let cancelled = false;
 
 function getErrorMessage(err: unknown): string {
@@ -48,7 +59,7 @@ function getErrorMessage(err: unknown): string {
   return String(err);
 }
 
-class ExactFrameStreamReader {
+export class ExactFrameStreamReader {
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
   private readonly frameBytes: number;
   private leftover: Uint8Array | null = null;
@@ -57,6 +68,11 @@ class ExactFrameStreamReader {
   constructor(reader: ReadableStreamDefaultReader<Uint8Array>, frameBytes: number) {
     this.reader = reader;
     this.frameBytes = frameBytes;
+  }
+
+  clear(): void {
+    this.leftover = null;
+    this.leftoverOffset = 0;
   }
 
   async readFrameInto(target: Uint8Array): Promise<boolean> {
@@ -95,7 +111,20 @@ class ExactFrameStreamReader {
   }
 }
 
-async function runExport(cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>): Promise<void> {
+export function cancelActiveExport(): void {
+  cancelled = true;
+  activeAbort?.abort();
+  activeFrameReader?.clear();
+  activeFrameReader = null;
+  const reader = activeReader;
+  activeReader = null;
+  void reader?.cancel().catch(() => {});
+}
+
+export async function runExport(
+  cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>,
+  postEvent: (event: ExportWorkerEvent) => void = (evt) => workerScope?.postMessage(evt),
+): Promise<void> {
   cancelled = false;
   const controller = new AbortController();
   activeAbort = controller;
@@ -130,14 +159,26 @@ async function runExport(cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>): P
   activeReader = reader;
 
   const decodeFrameBytes = decodeWidth * decodeHeight * 4;
+  const outFrameBytes = width * height * 4;
+  const maxInFlight = resolveMaxInFlight(outFrameBytes);
   const frameReader = new ExactFrameStreamReader(reader, decodeFrameBytes);
-  const srcBuffer = new Uint8ClampedArray(decodeFrameBytes);
-  const srcByteView = new Uint8Array(srcBuffer.buffer, srcBuffer.byteOffset, srcBuffer.byteLength);
-  const srcImageData = new ImageData(srcBuffer, decodeWidth, decodeHeight);
+  activeFrameReader = frameReader;
 
-  const srcCanvas = new OffscreenCanvas(decodeWidth, decodeHeight);
-  const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
-  if (!srcCtx) {
+  let srcBuffer: Uint8ClampedArray | null = new Uint8ClampedArray(decodeFrameBytes);
+  let srcByteView: Uint8Array | null = new Uint8Array(
+    srcBuffer.buffer,
+    srcBuffer.byteOffset,
+    srcBuffer.byteLength,
+  );
+  const useVideoFrame = typeof VideoFrame === 'function';
+  let srcImageData: ImageData | null = useVideoFrame
+    ? null
+    : new ImageData(srcBuffer as Uint8ClampedArray<ArrayBuffer>, decodeWidth, decodeHeight);
+  let srcCanvas: OffscreenCanvas | null = useVideoFrame
+    ? null
+    : new OffscreenCanvas(decodeWidth, decodeHeight);
+  const srcCtx = srcCanvas ? srcCanvas.getContext('2d', { willReadFrequently: true }) : null;
+  if (!useVideoFrame && !srcCtx) {
     throw new Error('无法初始化导出源帧 OffscreenCanvas 上下文');
   }
 
@@ -195,14 +236,10 @@ async function runExport(cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>): P
         break;
       }
 
-      srcCtx.putImageData(srcImageData, 0, 0);
-
       const outputTime = Math.min(timelineMap.totalDuration, frameIdx / fps);
-      const mapped = timelineMap.outputToSource(outputTime);
-      const sourceTime = mapped ? mapped.sourceTime : 0;
 
       const pointerEval = pointerEngine
-        ? pointerEngine.evaluate(sourceTime, project.cursor)
+        ? pointerEngine.evaluateAtOutput(outputTime, timelineMap, project.cursor)
         : null;
       const zoomState = evaluateZoomState(
         project.zooms,
@@ -210,7 +247,7 @@ async function runExport(cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>): P
         pointerEval?.position ?? null,
       );
 
-      renderCompositeFrame(outCtx, srcCanvas, {
+      const frameScene = {
         width,
         height,
         sourceWidth: project.sourceMedia.width || width,
@@ -221,17 +258,42 @@ async function runExport(cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>): P
         cursor:
           pointerEval && pointerEval.inBounds
             ? {
-              position: pointerEval.position,
-              opacity: pointerEval.opacity,
-              rotationRadians: pointerEval.rotationRadians,
-              pressScale: pointerEval.pressScale,
-              clickPhase: pointerEval.clickPhase,
-              style: project.cursor.style,
-              scale: project.cursor.scale,
-              cursorKind: pointerEval.cursorKind,
-            }
-          : null,
-      });
+                position: pointerEval.position,
+                opacity: pointerEval.opacity,
+                rotationRadians: pointerEval.rotationRadians,
+                pressScale: pointerEval.pressScale,
+                clickPhase: pointerEval.clickPhase,
+                style: project.cursor.style,
+                scale: project.cursor.scale,
+                cursorKind: pointerEval.cursorKind,
+              }
+            : null,
+      };
+
+      if (useVideoFrame) {
+        const videoFrame = new VideoFrame(srcByteView, {
+          format: 'RGBA',
+          codedWidth: decodeWidth,
+          codedHeight: decodeHeight,
+          timestamp: Math.round((frameIdx * 1_000_000) / fps),
+        });
+        try {
+          renderCompositeFrame(outCtx, videoFrame, frameScene);
+        } finally {
+          videoFrame.close();
+        }
+      } else if (srcCtx && srcImageData && srcCanvas) {
+        srcCtx.putImageData(srcImageData, 0, 0);
+        renderCompositeFrame(outCtx, srcCanvas, frameScene);
+      }
+
+      // 先等待在途槽位释放再调用 getImageData，防止 4K 场景额外驻留 1 帧 RGBA 缓冲。
+      while (inFlight.size >= maxInFlight && !cancelled && !firstUploadError) {
+        await Promise.race(inFlight);
+      }
+      if (cancelled || firstUploadError) {
+        break;
+      }
 
       const outImageData = outCtx.getImageData(0, 0, width, height);
       const body = new Uint8Array(
@@ -239,13 +301,6 @@ async function runExport(cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>): P
         outImageData.data.byteOffset,
         outImageData.data.byteLength,
       );
-
-      while (inFlight.size >= MAX_IN_FLIGHT && !cancelled && !firstUploadError) {
-        await Promise.race(inFlight);
-      }
-      if (cancelled || firstUploadError) {
-        break;
-      }
 
       enqueueFrameUpload(frameIdx, body);
     }
@@ -257,32 +312,43 @@ async function runExport(cmd: Extract<ExportWorkerCommand, { cmd: 'START' }>): P
       throw firstUploadError;
     }
     if (!cancelled) {
-      workerScope.postMessage({ cmd: 'FRAMES_DONE' });
+      postEvent({ cmd: 'FRAMES_DONE' });
     }
   } finally {
     activeReader = null;
     activeAbort = null;
+    activeFrameReader = null;
+    frameReader.clear();
+    srcBuffer = null;
+    srcByteView = null;
+    srcImageData = null;
+    if (srcCanvas) {
+      srcCanvas.width = 0;
+      srcCanvas.height = 0;
+      srcCanvas = null;
+    }
+    outCanvas.width = 0;
+    outCanvas.height = 0;
+    controller.abort();
     await reader.cancel().catch(() => {});
   }
 }
 
-workerScope.onmessage = (event: MessageEvent<ExportWorkerCommand>) => {
-  const msg = event.data;
-  if (msg.cmd === 'CANCEL') {
-    cancelled = true;
-    activeAbort?.abort();
-    const reader = activeReader;
-    activeReader = null;
-    void reader?.cancel().catch(() => {});
-    return;
-  }
+if (workerScope && typeof workerScope.postMessage === 'function') {
+  workerScope.onmessage = (event: MessageEvent<ExportWorkerCommand>) => {
+    const msg = event.data;
+    if (msg.cmd === 'CANCEL') {
+      cancelActiveExport();
+      return;
+    }
 
-  if (msg.cmd === 'START') {
-    void runExport(msg).catch((err) => {
-      if (cancelled) {
-        return;
-      }
-      workerScope.postMessage({ cmd: 'ERROR', message: getErrorMessage(err) });
-    });
-  }
-};
+    if (msg.cmd === 'START') {
+      void runExport(msg, (evt) => workerScope.postMessage(evt)).catch((err) => {
+        if (cancelled) {
+          return;
+        }
+        workerScope.postMessage({ cmd: 'ERROR', message: getErrorMessage(err) });
+      });
+    }
+  };
+}

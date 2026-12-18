@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import { RecordDoneCard } from '../components/RecordDoneCard';
 import type {
   AppEventMap,
@@ -60,7 +60,10 @@ export function RecorderIslandWindow() {
 
   const [summary, setSummary] = useState<RecordingSummary | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
+  const [savingRaw, setSavingRaw] = useState<boolean>(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [noticeText, setNoticeText] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
 
   const lastTickAtRef = useRef<number | null>(null);
   const sourceKindRef = useRef<'display' | 'window' | 'region'>('display');
@@ -281,6 +284,9 @@ export function RecorderIslandWindow() {
     });
     return () => {
       active = false;
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
       for (const unlisten of unlisteners) {
         unlisten();
       }
@@ -451,6 +457,46 @@ export function RecorderIslandWindow() {
     }
   };
 
+  const handleSaveRaw = async () => {
+    if (!summary || busy || savingRaw) return;
+    setErrorText(null);
+    const dirName = summary.projectDir.split(/[\\/]/).filter(Boolean).pop() ?? 'recording';
+    const defaultStem = dirName.replace(/\.xstudio$/i, '') || 'recording';
+    const targetMp4Path = await save({
+      defaultPath: `${defaultStem}.mp4`,
+      filters: [{ name: 'MP4 视频', extensions: ['mp4'] }],
+    });
+    if (!targetMp4Path) {
+      return;
+    }
+    setSavingRaw(true);
+    try {
+      const saved = await ipcClient.saveRawRecording({
+        projectFilePath: summary.projectFilePath,
+        targetMp4Path,
+      });
+      setSummary(null);
+      setPhase('idle');
+      setNoticeText(`原片已保存：${saved.outputPath}`);
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      noticeTimerRef.current = window.setTimeout(() => {
+        noticeTimerRef.current = null;
+        setNoticeText(null);
+      }, 5000);
+      if (sourceKind === 'region') {
+        lastSelectorKeyRef.current = '';
+        syncRegionSelectorDedup(true, selectedDisplayId || undefined, false);
+      }
+      void refreshDevices();
+    } catch (err) {
+      setErrorText(getErrorMessage(err));
+    } finally {
+      setSavingRaw(false);
+    }
+  };
+
   const handleEnterEditor = async () => {
     if (!summary || busy) return;
     setBusy(true);
@@ -505,9 +551,11 @@ export function RecorderIslandWindow() {
           summary={summary}
           fps={fps}
           audioSummary={audioSummary}
+          onSaveRaw={() => void handleSaveRaw()}
           onEnterEditor={handleEnterEditor}
           onBackToRecorder={() => {
             setSummary(null);
+            setErrorText(null);
             setPhase('idle');
             if (sourceKind === 'region') {
               lastSelectorKeyRef.current = '';
@@ -516,6 +564,8 @@ export function RecorderIslandWindow() {
             void refreshDevices();
           }}
           busy={busy}
+          savingRaw={savingRaw}
+          errorText={errorText}
         />
       ) : phase === 'countdown' ? (
         <div className="recorder-bar-active" data-tauri-drag-region>
@@ -685,6 +735,8 @@ export function RecorderIslandWindow() {
               快捷键被占用：{hotkeyStatus.conflicts.join('、')}，请使用界面按钮操作
             </div>
           ) : null}
+
+          {noticeText ? <div className="recorder-notice">{noticeText}</div> : null}
 
           {errorText ? <div className="recorder-error">{errorText}</div> : null}
         </section>

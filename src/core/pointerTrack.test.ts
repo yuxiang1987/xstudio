@@ -1,6 +1,8 @@
 // @ts-expect-error -- @types/bun is not installed in package.json (read-only in P1-T3).
 import { describe, expect, test } from 'bun:test';
 import {
+  CLICK_RIPPLE_DURATION,
+  CUT_BRIDGE_HALF_WINDOW,
   IDLE_FADE_IN_SEC,
   IDLE_FADE_OUT_SEC,
   IDLE_HIDE_DELAY_SEC,
@@ -12,7 +14,9 @@ import {
   PointerTrackEngine,
   deriveSpringParams,
   quantizeSmoothness,
+  quinticSmootherStep,
 } from './pointerTrack';
+import { TimelineMap } from './timelineOps';
 import type { PointerEventRecord, PointerTrackFile } from './types';
 
 function makeTrack(events: PointerEventRecord[]): PointerTrackFile {
@@ -361,5 +365,254 @@ describe('pointerTrack', () => {
     // Once the 1.0s move exits the 2.0s window at t = 3.0s, cursor fades out over 0.2s.
     expect(exactDeadzoneEngine.evaluate(3.1, cfg).opacity).toBeCloseTo(0.5, 4);
     expect(exactDeadzoneEngine.evaluate(3.2, cfg).opacity).toBe(0);
+  });
+
+  test('bridges discontinuous ripple-delete cut within +-90ms using quintic SmootherStep and reuses bake cache', () => {
+    expect(CUT_BRIDGE_HALF_WINDOW).toBe(0.09);
+
+    const engine = new PointerTrackEngine(
+      makeTrack([
+        { time: 0.0, location: { x: 0.1, y: 0.2 }, inBounds: true, kind: 'move' },
+        { time: 2.0, location: { x: 0.1, y: 0.2 }, inBounds: true, kind: 'move' },
+        { time: 5.0, location: { x: 0.9, y: 0.8 }, inBounds: true, kind: 'move' },
+        { time: 7.0, location: { x: 0.9, y: 0.8 }, inBounds: true, kind: 'move' },
+      ]),
+    );
+    const map = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 2.0 },
+      { id: 'c2', label: 'Clip 2', sourceStart: 5.0, sourceEnd: 7.0 },
+    ]);
+    const cfg = { smoothness: 0.7, style: 'system' as const, clickRipple: false, autoHideIdle: false };
+    const tCut = 2.0;
+
+    const pPrev = engine.evaluate(2.0, cfg).position;
+    const pNext = engine.evaluate(5.0, cfg).position;
+
+    const beforeWindow = engine.evaluateAtOutput(tCut - 0.15, map, cfg).position;
+    expect(beforeWindow).toEqual(engine.evaluate(tCut - 0.15, cfg).position);
+
+    const startWindow = engine.evaluateAtOutput(tCut - 0.09, map, cfg).position;
+    expect(startWindow.x).toBeCloseTo(pPrev.x, 10);
+    expect(startWindow.y).toBeCloseTo(pPrev.y, 10);
+
+    const midWindow = engine.evaluateAtOutput(tCut, map, cfg).position;
+    expect(midWindow.x).toBeCloseTo((pPrev.x + pNext.x) * 0.5, 10);
+    expect(midWindow.y).toBeCloseTo((pPrev.y + pNext.y) * 0.5, 10);
+
+    const quarterU = 0.25;
+    const quarterWeight = quinticSmootherStep(quarterU);
+    const quarterWindow = engine.evaluateAtOutput(tCut - 0.045, map, cfg).position;
+    expect(quarterWindow.x).toBeCloseTo(pPrev.x + (pNext.x - pPrev.x) * quarterWeight, 10);
+    expect(quarterWindow.y).toBeCloseTo(pPrev.y + (pNext.y - pPrev.y) * quarterWeight, 10);
+
+    const endWindow = engine.evaluateAtOutput(tCut + 0.09, map, cfg).position;
+    expect(endWindow.x).toBeCloseTo(pNext.x, 10);
+    expect(endWindow.y).toBeCloseTo(pNext.y, 10);
+
+    const afterWindow = engine.evaluateAtOutput(tCut + 0.15, map, cfg).position;
+    expect(afterWindow).toEqual(engine.evaluate(5.15, cfg).position);
+
+    // Strictly monotonic across the 180ms transition window.
+    let prevX = -Infinity;
+    let prevY = -Infinity;
+    for (let i = 0; i <= 18; i += 1) {
+      const t = tCut - 0.09 + i * 0.01;
+      const pos = engine.evaluateAtOutput(t, map, cfg).position;
+      expect(pos.x).toBeGreaterThanOrEqual(prevX);
+      expect(pos.y).toBeGreaterThanOrEqual(prevY);
+      prevX = pos.x;
+      prevY = pos.y;
+    }
+
+    // Must reuse the single quantized smoothness bake.
+    expect(engine.bakeCount).toBe(1);
+  });
+
+  test('does not bridge source-continuous split cuts (split without ripple delete)', () => {
+    const events: PointerEventRecord[] = [];
+    for (let i = 0; i <= 40; i += 1) {
+      const t = i * 0.1;
+      events.push({ time: t, location: { x: t / 4, y: 0.5 }, inBounds: true, kind: 'move' });
+    }
+    const engine = new PointerTrackEngine(makeTrack(events));
+    const map = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 2.0 },
+      { id: 'c2', label: 'Clip 2', sourceStart: 2.0, sourceEnd: 4.0 },
+    ]);
+    const cfg = { smoothness: 0.5, style: 'system' as const, clickRipple: false, autoHideIdle: false };
+
+    for (const t of [1.91, 1.95, 2.0, 2.05, 2.09]) {
+      const atOutput = engine.evaluateAtOutput(t, map, cfg);
+      const direct = engine.evaluate(t, cfg);
+      expect(atOutput.position).toEqual(direct.position);
+    }
+  });
+
+  test('isolates clickPhase ripples strictly inside current clip source range', () => {
+    const engine = new PointerTrackEngine(
+      makeTrack([
+        { time: 0.0, location: { x: 0.2, y: 0.2 }, inBounds: true, kind: 'move' },
+        // Click 0.10s before c1 sourceEnd (< CLICK_RIPPLE_DURATION = 0.42s).
+        { time: 1.9, location: { x: 0.2, y: 0.2 }, inBounds: true, kind: 'leftClick' },
+        { time: 1.95, location: { x: 0.2, y: 0.2 }, inBounds: true, kind: 'leftUp' },
+        { time: 2.0, location: { x: 0.2, y: 0.2 }, inBounds: true, kind: 'move' },
+        { time: 4.0, location: { x: 0.8, y: 0.8 }, inBounds: true, kind: 'move' },
+      ]),
+    );
+    const map = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 2.0 },
+      // Continuous split or small jump: still must not leak ripple from c1 into c2.
+      { id: 'c2', label: 'Clip 2', sourceStart: 2.05, sourceEnd: 4.0 },
+    ]);
+    const cfg = { smoothness: 0.5, style: 'system' as const, clickRipple: true, autoHideIdle: false };
+
+    const endOfC1 = engine.evaluateAtOutput(1.98, map, cfg);
+    expect(endOfC1.clickPhase).toBeCloseTo(0.08 / CLICK_RIPPLE_DURATION, 6);
+
+    const startOfC2 = engine.evaluateAtOutput(2.0, map, cfg);
+    expect(startOfC2.clickPhase).toBeNull();
+
+    const soonInC2 = engine.evaluateAtOutput(2.1, map, cfg);
+    expect(soonInC2.clickPhase).toBeNull();
+
+    // Legacy evaluate(sourceTime, config) stays backward compatible without clip isolation.
+    expect(engine.evaluate(2.05, cfg).clickPhase).toBeCloseTo(0.15 / CLICK_RIPPLE_DURATION, 6);
+  });
+
+  test('isolates pressScale and isPressed across cuts including unclosed press, rebound, and orphan up', () => {
+    const cfg = { smoothness: 0.5, style: 'system' as const, clickRipple: false, autoHideIdle: false };
+
+    // Case 1: unclosed leftClick before cut + orphan leftUp at start of c2.
+    const unclosedEngine = new PointerTrackEngine(
+      makeTrack([
+        { time: 0.0, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'move' },
+        { time: 1.8, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'leftClick' },
+        { time: 5.05, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'leftUp' },
+        { time: 6.0, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'move' },
+      ]),
+    );
+    const map = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 2.0 },
+      { id: 'c2', label: 'Clip 2', sourceStart: 5.0, sourceEnd: 6.0 },
+    ]);
+
+    expect(unclosedEngine.evaluateAtOutput(1.95, map, cfg).isPressed).toBe(true);
+    expect(unclosedEngine.evaluateAtOutput(1.95, map, cfg).pressScale).toBeCloseTo(0.86, 6);
+
+    const c2Start = unclosedEngine.evaluateAtOutput(2.0, map, cfg);
+    expect(c2Start.isPressed).toBe(false);
+    expect(c2Start.pressScale).toBe(1);
+
+    const c2AfterOrphanUp = unclosedEngine.evaluateAtOutput(2.06, map, cfg);
+    expect(c2AfterOrphanUp.isPressed).toBe(false);
+    expect(c2AfterOrphanUp.pressScale).toBe(1);
+
+    // Legacy evaluate(sourceTime, config) still reflects unclosed press across raw timeline.
+    expect(unclosedEngine.evaluate(5.0, cfg).isPressed).toBe(true);
+
+    // Case 2: release rebound (0.14s) in progress across cut does not leak into c2.
+    const reboundEngine = new PointerTrackEngine(
+      makeTrack([
+        { time: 0.0, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'move' },
+        { time: 1.8, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'leftClick' },
+        { time: 1.98, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'leftUp' },
+        { time: 3.0, location: { x: 0.5, y: 0.5 }, inBounds: true, kind: 'move' },
+      ]),
+    );
+    const reboundMap = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 2.0 },
+      { id: 'c2', label: 'Clip 2', sourceStart: 2.0, sourceEnd: 3.0 },
+    ]);
+    const c1Rebounding = reboundEngine.evaluateAtOutput(1.99, reboundMap, cfg);
+    expect(c1Rebounding.pressScale).toBeLessThan(1);
+
+    const c2NoRebound = reboundEngine.evaluateAtOutput(2.0, reboundMap, cfg);
+    expect(c2NoRebound.isPressed).toBe(false);
+    expect(c2NoRebound.pressScale).toBe(1);
+  });
+
+  test('preserves normal click ripple and press rebound aligned with current clip sourceStart', () => {
+    const engine = new PointerTrackEngine(
+      makeTrack([
+        { time: 0.0, location: { x: 0.2, y: 0.2 }, inBounds: true, kind: 'move' },
+        { time: 5.0, location: { x: 0.8, y: 0.8 }, inBounds: true, kind: 'leftClick' },
+        { time: 5.1, location: { x: 0.8, y: 0.8 }, inBounds: true, kind: 'leftUp' },
+        { time: 6.0, location: { x: 0.8, y: 0.8 }, inBounds: true, kind: 'move' },
+      ]),
+    );
+    const map = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 2.0 },
+      { id: 'c2', label: 'Clip 2', sourceStart: 5.0, sourceEnd: 6.0 },
+    ]);
+    const cfg = { smoothness: 0.5, style: 'system' as const, clickRipple: true, autoHideIdle: false };
+
+    const atStart = engine.evaluateAtOutput(2.0, map, cfg);
+    expect(atStart.clickPhase).toBe(0);
+    expect(atStart.isPressed).toBe(true);
+
+    const midPress = engine.evaluateAtOutput(2.04, map, cfg);
+    expect(midPress.pressScale).toBeLessThan(1);
+    expect(midPress.pressScale).toBeGreaterThanOrEqual(0.86);
+
+    const midRebound = engine.evaluateAtOutput(2.15, map, cfg);
+    expect(midRebound.isPressed).toBe(false);
+    expect(midRebound.pressScale).toBeGreaterThan(0.86);
+    expect(midRebound.pressScale).toBeLessThan(1);
+    expect(midRebound.clickPhase).toBeCloseTo(0.15 / CLICK_RIPPLE_DURATION, 6);
+  });
+
+  test('uses filtered TimelineMap segment order with zero-duration clips and clamps overlapping short-clip bridge windows', () => {
+    const engine = new PointerTrackEngine(
+      makeTrack([
+        { time: 0.0, location: { x: 0.0, y: 0.0 }, inBounds: true, kind: 'move' },
+        { time: 1.0, location: { x: 0.0, y: 0.0 }, inBounds: true, kind: 'move' },
+        { time: 5.0, location: { x: 1.0, y: 0.0 }, inBounds: true, kind: 'move' },
+        { time: 6.0, location: { x: 1.0, y: 0.0 }, inBounds: true, kind: 'move' },
+        { time: 9.0, location: { x: 1.0, y: 1.0 }, inBounds: true, kind: 'move' },
+        { time: 10.0, location: { x: 1.0, y: 1.0 }, inBounds: true, kind: 'move' },
+      ]),
+    );
+    const cfg = { smoothness: 0.0, style: 'system' as const, clickRipple: false, autoHideIdle: false };
+
+    // Zero-duration clips are filtered out by TimelineMap, so clipIndex diverges from segments index.
+    const filteredMap = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 1.0 },
+      { id: 'empty-1', label: 'Empty 1', sourceStart: 2.0, sourceEnd: 2.0 },
+      { id: 'empty-2', label: 'Empty 2', sourceStart: 3.0, sourceEnd: 3.0 },
+      { id: 'c2', label: 'Clip 2', sourceStart: 5.0, sourceEnd: 6.0 },
+    ]);
+    const p1 = engine.evaluate(1.0, cfg).position;
+    const p5 = engine.evaluate(5.0, cfg).position;
+    const midFiltered = engine.evaluateAtOutput(1.0, filteredMap, cfg);
+    expect(midFiltered.position.x).toBeCloseTo((p1.x + p5.x) * 0.5, 10);
+    expect(Number.isFinite(midFiltered.position.x)).toBe(true);
+
+    // Extremely short middle clip (0.08s < 0.18s) with discontinuous cuts on both sides.
+    const shortMap = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 1.0 },
+      { id: 'short', label: 'Short', sourceStart: 5.0, sourceEnd: 5.08 },
+      { id: 'c3', label: 'Clip 3', sourceStart: 9.0, sourceEnd: 10.0 },
+    ]);
+    for (let i = 0; i <= 40; i += 1) {
+      const t = 0.9 + i * 0.008;
+      const pos = engine.evaluateAtOutput(t, shortMap, cfg).position;
+      expect(Number.isFinite(pos.x)).toBe(true);
+      expect(Number.isFinite(pos.y)).toBe(true);
+    }
+    // Left cut at 1.0 and right cut at 1.08 are each clamped to half-window 0.04s -> midpoint weight 0.5.
+    const p508 = engine.evaluate(5.08, cfg).position;
+    const p9 = engine.evaluate(9.0, cfg).position;
+    expect(engine.evaluateAtOutput(1.0, shortMap, cfg).position.x).toBeCloseTo(
+      (p1.x + p5.x) * 0.5,
+      10,
+    );
+    expect(engine.evaluateAtOutput(1.08, shortMap, cfg).position.y).toBeCloseTo(
+      (p508.y + p9.y) * 0.5,
+      10,
+    );
+
+    // Empty timeline map falls back cleanly without throwing.
+    const emptyMap = new TimelineMap([]);
+    expect(engine.evaluateAtOutput(0.5, emptyMap, cfg)).toEqual(engine.evaluate(0, cfg));
   });
 });

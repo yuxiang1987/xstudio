@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,21 +20,59 @@ use crate::commands::export_cmd::{StartExportRequest, StartExportResponse};
 use crate::commands::project_cmd::SavedFileResponse;
 use crate::media::ffmpeg_cmd::{resolve_media_binary, spawn_media_command};
 use crate::media::hw_probe::{encoder_export_args, EncoderProbeCache};
-use crate::project::schema::{ExportFormat, ProjectSchema, TimelineClip};
+use crate::project::schema::{AudioMixConfig, ExportFormat, ProjectSchema, TimelineClip};
 use crate::project::storage::resolve_project_dir;
 
 const EVENT_EXPORT_PROGRESS: &str = "export://progress";
-const MAX_P1_WIDTH: u32 = 1920;
-const MAX_P1_HEIGHT: u32 = 1080;
+const ALLOWED_EXPORT_RESOLUTIONS: [(u32, u32); 12] = [
+    // 1080p
+    (1920, 1080),
+    (1080, 1920),
+    (1080, 1080),
+    (1440, 1080),
+    // 2K QHD
+    (2560, 1440),
+    (1440, 2560),
+    (1440, 1440),
+    (1920, 1440),
+    // 4K UHD
+    (3840, 2160),
+    (2160, 3840),
+    (2160, 2160),
+    (2880, 2160),
+];
+const WIN_ERROR_SHARING_VIOLATION: i32 = 32;
+const WIN_ERROR_LOCK_VIOLATION: i32 = 33;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100); // 10Hz
 const AUTH_TOKEN_LEN: usize = 32;
 const STREAM_IO_TIMEOUT: Duration = Duration::from_millis(200);
 const CHANNEL_POLL_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_HTTP_HEADER_BYTES: usize = 8192;
 const MAX_IN_FLIGHT: usize = 2;
-const FRAME_POOL_SIZE: usize = MAX_IN_FLIGHT + 2;
-const REORDER_WINDOW: u64 = FRAME_POOL_SIZE as u64;
+const LARGE_FRAME_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_FRAME_POOL_SIZE: usize = MAX_IN_FLIGHT + 2;
+const LARGE_FRAME_MAX_IN_FLIGHT: usize = 1;
+const LARGE_FRAME_POOL_SIZE: usize = 2;
 const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: X-Auth-Token, Content-Type, X-Frame-Index\r\nAccess-Control-Max-Age: 600\r\n";
+
+/// 按单帧 RGBA 字节数动态收敛并发在途数、帧缓冲池大小与乱序重排窗口。
+/// 4K（3840x2160x4 = 33,177,600 B，约 31.64 MiB）等大帧场景下收敛为双缓冲，
+/// 配合 `serve_source_stream` 单缓冲将 Rust 侧大帧缓冲控制在约 94.92 MiB。
+fn compute_export_buffer_budget(frame_bytes: usize) -> (usize, usize, u64) {
+    if frame_bytes > LARGE_FRAME_THRESHOLD_BYTES {
+        (
+            LARGE_FRAME_MAX_IN_FLIGHT,
+            LARGE_FRAME_POOL_SIZE,
+            LARGE_FRAME_POOL_SIZE as u64,
+        )
+    } else {
+        (
+            MAX_IN_FLIGHT,
+            DEFAULT_FRAME_POOL_SIZE,
+            DEFAULT_FRAME_POOL_SIZE as u64,
+        )
+    }
+}
 
 static EXPORT_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -58,26 +98,162 @@ struct DecodeSegment {
 #[derive(Debug, Clone)]
 struct ExportSourceMedia {
     video_path: PathBuf,
+    system_audio_path: Option<PathBuf>,
+    mic_audio_path: Option<PathBuf>,
     decode_width: u32,
     decode_height: u32,
 }
 
-fn generate_auth_token(seq: u64) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = u128::from(std::process::id());
-    let mixed_hi = (nanos ^ (pid << 64)).wrapping_mul(0x9E37_79B9_7F4A_7C15_9E37_79B9_7F4A_7C15);
-    let mixed_lo = (u128::from(seq) ^ nanos.rotate_left(37))
-        .wrapping_mul(0xBF58_476D_1CE4_E5B9_94D0_49BB_1331_11EB);
-    format!("{:016x}{:016x}", mixed_hi as u64, mixed_lo as u64)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioFilterPlan {
+    pub inputs: Vec<PathBuf>,
+    pub filter_complex: String,
+    pub output_label: &'static str,
 }
 
-pub fn build_temp_export_path(output_path: &Path) -> PathBuf {
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(
+        h_algorithm: *mut std::ffi::c_void,
+        pb_buffer: *mut u8,
+        cb_buffer: u32,
+        dw_flags: u32,
+    ) -> i32;
+}
+
+const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+
+fn fill_os_random(buf: &mut [u8]) -> bool {
+    // SAFETY: 传入有效可写缓冲区及长度，使用系统首选 CSPRNG（h_algorithm 为空且指定 BCRYPT_USE_SYSTEM_PREFERRED_RNG）。
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    status == 0
+}
+
+fn generate_auth_token(seq: u64) -> String {
+    let mut bytes = [0u8; AUTH_TOKEN_LEN / 2];
+    if !fill_os_random(&mut bytes) {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = u64::from(std::process::id());
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u128(nanos);
+        h1.write_u64(pid);
+        h1.write_u64(seq);
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(seq.rotate_left(17));
+        h2.write_u128(nanos.rotate_left(37));
+        h2.write_u64(pid.rotate_left(9));
+        bytes[..8].copy_from_slice(&h1.finish().to_le_bytes());
+        bytes[8..].copy_from_slice(&h2.finish().to_le_bytes());
+    }
+    let mut out = String::with_capacity(AUTH_TOKEN_LEN);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn build_temp_export_path(output_path: &Path, format: ExportFormat) -> PathBuf {
     let mut os = output_path.as_os_str().to_os_string();
-    os.push(".part.mp4");
+    let suffix = match format {
+        ExportFormat::M4aAudio => ".part.m4a",
+        ExportFormat::Mp4H264 | ExportFormat::Mp4Hevc => ".part.mp4",
+    };
+    os.push(suffix);
     PathBuf::from(os)
+}
+
+fn is_lock_io_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(WIN_ERROR_SHARING_VIOLATION | WIN_ERROR_LOCK_VIOLATION)
+    )
+}
+
+pub fn check_output_file_writable(output_path: &Path) -> Result<(), AppError> {
+    if output_path.as_os_str().is_empty() {
+        return Err(AppError {
+            code: AppErrorCode::ProjectIoError,
+            message: "导出目标路径不能为空".into(),
+            detail: None,
+        });
+    }
+    if output_path.is_dir() {
+        return Err(AppError {
+            code: AppErrorCode::ProjectIoError,
+            message: "导出目标路径不能是目录".into(),
+            detail: Some(output_path.display().to_string()),
+        });
+    }
+    if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|err| AppError {
+            code: AppErrorCode::ProjectIoError,
+            message: "创建导出目标目录失败".into(),
+            detail: Some(format!("{}: {err}", parent.display())),
+        })?;
+    }
+    if output_path.exists() {
+        if let Err(err) = OpenOptions::new().write(true).share_mode(0).open(output_path) {
+            if is_lock_io_error(&err) {
+                return Err(AppError {
+                    code: AppErrorCode::OutputFileLocked,
+                    message: "目标文件正被其他程序占用，请关闭后重试或另存为其他文件名".into(),
+                    detail: Some(format!("{}: {err}", output_path.display())),
+                });
+            }
+            return Err(AppError {
+                code: AppErrorCode::ProjectIoError,
+                message: "无法写入导出目标文件".into(),
+                detail: Some(format!("{}: {err}", output_path.display())),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn atomic_replace_export_file(temp_path: &Path, output_path: &Path) -> Result<(), AppError> {
+    if let Err(err) = std::fs::rename(temp_path, output_path) {
+        let _ = std::fs::remove_file(temp_path);
+        let code = if is_lock_io_error(&err) {
+            AppErrorCode::OutputFileLocked
+        } else {
+            AppErrorCode::ProjectIoError
+        };
+        let message = if code == AppErrorCode::OutputFileLocked {
+            "目标文件正被其他程序占用，无法完成替换"
+        } else {
+            "原子替换导出目标文件失败"
+        };
+        return Err(AppError {
+            code,
+            message: message.into(),
+            detail: Some(err.to_string()),
+        });
+    }
+    Ok(())
 }
 
 /// 当源分辨率大于输出分辨率时，等比缩小至不超过输出尺寸的正偶数宽高，
@@ -217,11 +393,103 @@ fn build_decode_ffmpeg_args(
     args
 }
 
+fn format_gain(volume_percent: f64) -> String {
+    let clamped = (volume_percent / 100.0).clamp(0.0, 1.5);
+    format!("{clamped:.4}")
+}
+
+fn build_concat_chain(
+    input_idx: usize,
+    prefix: &str,
+    clips: &[&TimelineClip],
+    out_label: &str,
+) -> String {
+    if clips.is_empty() {
+        return format!("[{input_idx}:a]asetpts=PTS-STARTPTS[{out_label}]");
+    }
+    let mut parts = Vec::with_capacity(clips.len() + 1);
+    let mut labels = String::new();
+    for (i, clip) in clips.iter().enumerate() {
+        let label = format!("[{prefix}_{i}]");
+        parts.push(format!(
+            "[{input_idx}:a]atrim=start={:.6}:end={:.6},asetpts=PTS-STARTPTS{label}",
+            clip.source_start.max(0.0),
+            clip.source_end.max(0.0),
+        ));
+        labels.push_str(&label);
+    }
+    parts.push(format!(
+        "{labels}concat=n={}:v=0:a=1[{out_label}]",
+        clips.len()
+    ));
+    parts.join(";")
+}
+
+/// 按 `docs/TDD.md:869-877` 构造 4 种音轨存在性组合的 FFmpeg 动态滤镜图。
+pub fn build_audio_filter_plan(
+    base_input_index: usize,
+    system_audio: Option<&Path>,
+    mic_audio: Option<&Path>,
+    clips: &[TimelineClip],
+    audio_mix: &AudioMixConfig,
+) -> Option<AudioFilterPlan> {
+    let valid_clips: Vec<&TimelineClip> = clips
+        .iter()
+        .filter(|c| c.source_end > c.source_start)
+        .collect();
+    let sys_gain = format_gain(audio_mix.system_volume);
+    let mic_gain = format_gain(audio_mix.mic_volume);
+
+    match (system_audio, mic_audio) {
+        (Some(sys), Some(mic)) => {
+            let sys_chain = build_concat_chain(base_input_index, "sys", &valid_clips, "sys_cat");
+            let mic_chain =
+                build_concat_chain(base_input_index + 1, "mic", &valid_clips, "mic_cat");
+            let mix_chain = if audio_mix.ducking_enabled {
+                format!(
+                    "[mic_cat]asplit=2[mic_sc][mic_pre];[mic_pre]volume={mic_gain}[mic_main];[sys_cat]volume={sys_gain}[sys_vol];[sys_vol][mic_sc]sidechaincompress=threshold=0.0178:ratio=4:attack=60:release=350:level_sc=1[sys_ducked];[sys_ducked][mic_main]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:attack=5:release=50[aout]"
+                )
+            } else {
+                format!(
+                    "[sys_cat]volume={sys_gain}[sys_vol];[mic_cat]volume={mic_gain}[mic_main];[sys_vol][mic_main]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"
+                )
+            };
+            Some(AudioFilterPlan {
+                inputs: vec![sys.to_path_buf(), mic.to_path_buf()],
+                filter_complex: format!("{sys_chain};{mic_chain};{mix_chain}"),
+                output_label: "[aout]",
+            })
+        }
+        (Some(sys), None) => {
+            let sys_chain = build_concat_chain(base_input_index, "sys", &valid_clips, "sys_cat");
+            Some(AudioFilterPlan {
+                inputs: vec![sys.to_path_buf()],
+                filter_complex: format!(
+                    "{sys_chain};[sys_cat]volume={sys_gain},alimiter=limit=0.891[aout]"
+                ),
+                output_label: "[aout]",
+            })
+        }
+        (None, Some(mic)) => {
+            let mic_chain = build_concat_chain(base_input_index, "mic", &valid_clips, "mic_cat");
+            Some(AudioFilterPlan {
+                inputs: vec![mic.to_path_buf()],
+                filter_complex: format!(
+                    "{mic_chain};[mic_cat]volume={mic_gain},alimiter=limit=0.891[aout]"
+                ),
+                output_label: "[aout]",
+            })
+        }
+        (None, None) => None,
+    }
+}
+
 pub fn build_export_ffmpeg_args(
     width: u32,
     height: u32,
     fps: u32,
     encoder: &str,
+    audio_plan: Option<&AudioFilterPlan>,
     temp_output_path: &Path,
 ) -> Vec<String> {
     let mut args = vec![
@@ -238,13 +506,35 @@ pub fn build_export_ffmpeg_args(
         fps.max(1).to_string(),
         "-i".to_string(),
         "pipe:0".to_string(),
-        "-c:v".to_string(),
-        encoder.to_string(),
     ];
+    if let Some(plan) = audio_plan {
+        for input in &plan.inputs {
+            args.push("-i".to_string());
+            args.push(input.to_string_lossy().into_owned());
+        }
+        args.push("-filter_complex".to_string());
+        args.push(plan.filter_complex.clone());
+        args.extend([
+            "-map".to_string(),
+            "0:v:0".to_string(),
+            "-map".to_string(),
+            plan.output_label.to_string(),
+        ]);
+    }
+    args.extend(["-c:v".to_string(), encoder.to_string()]);
     args.extend(encoder_export_args(encoder).iter().map(|s| (*s).to_string()));
+    args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
+    if audio_plan.is_some() {
+        args.extend([
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
+            "-ar".to_string(),
+            "48000".to_string(),
+        ]);
+    }
     args.extend([
-        "-pix_fmt".to_string(),
-        "yuv420p".to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
         "-y".to_string(),
@@ -253,27 +543,130 @@ pub fn build_export_ffmpeg_args(
     args
 }
 
-fn validate_p1_export_request(request: &StartExportRequest) -> Result<(), AppError> {
-    if request.format != ExportFormat::Mp4H264 {
-        return Err(AppError::not_implemented(
-            "start_export_session(only mp4_h264 in P1-T2)",
-        ));
+pub fn build_m4a_export_ffmpeg_args(
+    audio_plan: &AudioFilterPlan,
+    temp_output_path: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+    ];
+    for input in &audio_plan.inputs {
+        args.push("-i".to_string());
+        args.push(input.to_string_lossy().into_owned());
     }
-    if request.width == 0
-        || request.height == 0
-        || request.width % 2 != 0
-        || request.height % 2 != 0
-    {
+    args.extend([
+        "-filter_complex".to_string(),
+        audio_plan.filter_complex.clone(),
+        "-map".to_string(),
+        audio_plan.output_label.to_string(),
+        "-vn".to_string(),
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        "256k".to_string(),
+        "-ar".to_string(),
+        "48000".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        "-y".to_string(),
+        temp_output_path.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+pub fn build_save_raw_ffmpeg_args(
+    video_path: &Path,
+    system_audio: Option<&Path>,
+    mic_audio: Option<&Path>,
+    temp_output_path: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        video_path.to_string_lossy().into_owned(),
+    ];
+    match (system_audio, mic_audio) {
+        (Some(sys), Some(mic)) => {
+            args.extend([
+                "-i".to_string(),
+                sys.to_string_lossy().into_owned(),
+                "-i".to_string(),
+                mic.to_string_lossy().into_owned(),
+                "-filter_complex".to_string(),
+                "[1:a][2:a]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.891[aout]"
+                    .to_string(),
+                "-map".to_string(),
+                "0:v:0".to_string(),
+                "-map".to_string(),
+                "[aout]".to_string(),
+                "-c:v".to_string(),
+                "copy".to_string(),
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-b:a".to_string(),
+                "192k".to_string(),
+                "-ar".to_string(),
+                "48000".to_string(),
+            ]);
+        }
+        (Some(audio), None) | (None, Some(audio)) => {
+            args.extend([
+                "-i".to_string(),
+                audio.to_string_lossy().into_owned(),
+                "-map".to_string(),
+                "0:v:0".to_string(),
+                "-map".to_string(),
+                "1:a:0".to_string(),
+                "-c:v".to_string(),
+                "copy".to_string(),
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-b:a".to_string(),
+                "192k".to_string(),
+                "-ar".to_string(),
+                "48000".to_string(),
+            ]);
+        }
+        (None, None) => {
+            args.extend([
+                "-map".to_string(),
+                "0:v:0".to_string(),
+                "-c:v".to_string(),
+                "copy".to_string(),
+                "-an".to_string(),
+            ]);
+        }
+    }
+    args.extend([
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        "-y".to_string(),
+        temp_output_path.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+fn validate_export_request(request: &StartExportRequest) -> Result<(), AppError> {
+    if request.format == ExportFormat::M4aAudio {
+        return Ok(());
+    }
+    if !ALLOWED_EXPORT_RESOLUTIONS.contains(&(request.width, request.height)) {
         return Err(AppError {
             code: AppErrorCode::InvalidRegionBounds,
-            message: "导出分辨率必须为正偶数像素".into(),
+            message: "导出分辨率不在支持的 12 组正偶数分辨率（1080p / 2K / 4K）范围内".into(),
             detail: Some(format!("{}x{}", request.width, request.height)),
         });
     }
-    if request.width > MAX_P1_WIDTH || request.height > MAX_P1_HEIGHT {
-        return Err(AppError::not_implemented(
-            "start_export_session(2K/4K export reserved for P3-T4)",
-        ));
+    if request.fps != 30 && request.fps != 60 {
+        return Err(AppError {
+            code: AppErrorCode::InvalidStateTransition,
+            message: "导出帧率仅支持 30 FPS 或 60 FPS".into(),
+            detail: Some(request.fps.to_string()),
+        });
     }
     if request.total_frames == 0 {
         return Err(AppError {
@@ -299,10 +692,30 @@ fn safe_join_normal(project_dir: &Path, relative_name: &str) -> Result<PathBuf, 
     Ok(project_dir.join(rel))
 }
 
+fn resolve_optional_audio(
+    project_dir: &Path,
+    enabled: bool,
+    relative_name: Option<&str>,
+) -> Result<Option<PathBuf>, AppError> {
+    if !enabled {
+        return Ok(None);
+    }
+    let Some(name) = relative_name.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let path = safe_join_normal(project_dir, name)?;
+    if path.is_file() {
+        Ok(Some(path))
+    } else {
+        Ok(None)
+    }
+}
+
 fn resolve_export_source_media(
     project_file_path: &Path,
     out_w: u32,
     out_h: u32,
+    require_video: bool,
 ) -> Result<ExportSourceMedia, AppError> {
     let canonical = std::fs::canonicalize(project_file_path).map_err(|err| AppError {
         code: AppErrorCode::ProjectIoError,
@@ -321,13 +734,23 @@ fn resolve_export_source_media(
         detail: Some(err.to_string()),
     })?;
     let video_path = safe_join_normal(&project_dir, &project.source_media.video_file)?;
-    if !video_path.is_file() {
+    if require_video && !video_path.is_file() {
         return Err(AppError {
             code: AppErrorCode::ProjectIoError,
             message: "找不到导出源视频文件".into(),
             detail: Some(video_path.display().to_string()),
         });
     }
+    let system_audio_path = resolve_optional_audio(
+        &project_dir,
+        project.source_media.has_system_audio,
+        project.source_media.system_audio_file.as_deref(),
+    )?;
+    let mic_audio_path = resolve_optional_audio(
+        &project_dir,
+        project.source_media.has_mic_audio,
+        project.source_media.mic_audio_file.as_deref(),
+    )?;
     let (decode_width, decode_height) = compute_decode_dimensions(
         project.source_media.width,
         project.source_media.height,
@@ -336,15 +759,101 @@ fn resolve_export_source_media(
     );
     Ok(ExportSourceMedia {
         video_path,
+        system_audio_path,
+        mic_audio_path,
         decode_width,
         decode_height,
     })
 }
 
-fn is_frame_index_in_window(frame_index: u64, next_expected: u64, total_frames: u64) -> bool {
+pub fn save_raw_recording_to_mp4(
+    project_file_path: &Path,
+    target_mp4_path: &Path,
+) -> Result<SavedFileResponse, AppError> {
+    if target_mp4_path.as_os_str().is_empty() {
+        return Err(AppError {
+            code: AppErrorCode::ProjectIoError,
+            message: "目标原片保存路径不能为空".into(),
+            detail: None,
+        });
+    }
+    let source = resolve_export_source_media(project_file_path, 0, 0, true)?;
+    if target_mp4_path.exists() {
+        if let (Ok(target_canon), Ok(video_canon)) = (
+            std::fs::canonicalize(target_mp4_path),
+            std::fs::canonicalize(&source.video_path),
+        ) {
+            if target_canon == video_canon {
+                return Err(AppError {
+                    code: AppErrorCode::OutputFileLocked,
+                    message: "不能直接覆盖工程源视频文件 raw_screen.mp4，请选择其他保存路径".into(),
+                    detail: Some(target_mp4_path.display().to_string()),
+                });
+            }
+        }
+    }
+    check_output_file_writable(target_mp4_path)?;
+
+    let ffmpeg_bin = resolve_media_binary("ffmpeg")?;
+    let temp_path = build_temp_export_path(target_mp4_path, ExportFormat::Mp4H264);
+    let args = build_save_raw_ffmpeg_args(
+        &source.video_path,
+        source.system_audio_path.as_deref(),
+        source.mic_audio_path.as_deref(),
+        &temp_path,
+    );
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let child = spawn_media_command(
+        &ffmpeg_bin,
+        &arg_refs,
+        Stdio::null(),
+        Stdio::null(),
+        Stdio::piped(),
+    )
+    .map_err(|err| AppError {
+        code: AppErrorCode::EncoderInitFailed,
+        message: "启动原片封装 FFmpeg 子进程失败".into(),
+        detail: Some(err),
+    })?;
+
+    let output = child.wait_with_output().map_err(|err| {
+        let _ = std::fs::remove_file(&temp_path);
+        AppError {
+            code: AppErrorCode::EncoderInitFailed,
+            message: "等待原片封装 FFmpeg 进程退出失败".into(),
+            detail: Some(err.to_string()),
+        }
+    })?;
+
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&temp_path);
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(AppError {
+            code: AppErrorCode::EncoderInitFailed,
+            message: format!("保存原片失败（FFmpeg 退出码 {:?}）", output.status.code()),
+            detail: if stderr.is_empty() { None } else { Some(stderr) },
+        });
+    }
+
+    atomic_replace_export_file(&temp_path, target_mp4_path)?;
+    let file_size_bytes = std::fs::metadata(target_mp4_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    Ok(SavedFileResponse {
+        output_path: target_mp4_path.to_string_lossy().into_owned(),
+        file_size_bytes,
+    })
+}
+
+fn is_frame_index_in_window(
+    frame_index: u64,
+    next_expected: u64,
+    total_frames: u64,
+    reorder_window: u64,
+) -> bool {
     frame_index >= next_expected
         && frame_index < total_frames
-        && frame_index < next_expected.saturating_add(REORDER_WINDOW)
+        && frame_index < next_expected.saturating_add(reorder_window)
 }
 
 /// 支持取消与结束标志的 `read_exact`：超时后检查标志并继续读取剩余字节。
@@ -555,7 +1064,15 @@ fn read_http_head_cancellable(
                 if cancel_flag.load(Ordering::Acquire) {
                     return Err("导出已取消".into());
                 }
-                if pending.is_empty() && finish_flag.load(Ordering::Acquire) {
+                if pending.is_empty()
+                    && (finish_flag.load(Ordering::Acquire)
+                        || matches!(
+                            err.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                                | std::io::ErrorKind::BrokenPipe
+                        ))
+                {
                     return Ok(None);
                 }
                 return Err(format!("读取导出 HTTP 请求失败: {err}"));
@@ -569,6 +1086,7 @@ fn write_http_response(stream: &mut impl Write, status: &str, keep_alive: bool) 
     let resp =
         format!("HTTP/1.1 {status}\r\n{CORS_HEADERS}Content-Length: 0\r\nConnection: {conn}\r\n\r\n");
     let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
 }
 
 fn write_source_stream_head(stream: &mut impl Write, content_length: u64) -> std::io::Result<()> {
@@ -578,11 +1096,27 @@ fn write_source_stream_head(stream: &mut impl Write, content_length: u64) -> std
     stream.write_all(resp.as_bytes())
 }
 
+fn kill_child_nowait(slot: &Mutex<Option<Child>>) -> Option<Child> {
+    let mut child = slot.lock().take()?;
+    let _ = child.kill();
+    Some(child)
+}
+
 fn terminate_child_slot(slot: &Mutex<Option<Child>>) {
-    if let Some(mut child) = slot.lock().take() {
-        let _ = child.kill();
+    if let Some(mut child) = kill_child_nowait(slot) {
         let _ = child.wait();
     }
+}
+
+fn remove_temp_file_with_retry(path: &Path) {
+    for _ in 0..10 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 #[derive(Clone)]
@@ -593,6 +1127,7 @@ struct SharedExportContext {
     decode_height: u32,
     fps: u32,
     frame_bytes: usize,
+    reorder_window: u64,
     total_frames: u64,
     decode_segments: Arc<Vec<DecodeSegment>>,
     expected_token: Arc<Vec<u8>>,
@@ -672,8 +1207,8 @@ fn serve_source_stream(stream: &mut TcpStream, ctx: &SharedExportContext) -> Res
     write_source_stream_head(stream, total_bytes)
         .map_err(|err| format!("发送导出源帧响应头失败: {err}"))?;
 
+    // 仅分配单个源帧缓冲，FFmpeg 正常在帧边界（offset == 0）遇到 EOF 时 `frame_buf` 仍保留上一完整帧。
     let mut frame_buf = vec![0u8; decode_frame_bytes];
-    let mut last_frame = vec![0u8; decode_frame_bytes];
 
     for segment in ctx.decode_segments.iter() {
         if ctx.cancel_flag.load(Ordering::Acquire) {
@@ -744,6 +1279,9 @@ fn serve_source_stream(stream: &mut TcpStream, ctx: &SharedExportContext) -> Res
                 while offset < decode_frame_bytes {
                     match stdout.read(&mut frame_buf[offset..]) {
                         Ok(0) => {
+                            if offset > 0 {
+                                frame_buf[offset..].fill(0);
+                            }
                             hit_eof = true;
                             break;
                         }
@@ -761,14 +1299,10 @@ fn serve_source_stream(stream: &mut TcpStream, ctx: &SharedExportContext) -> Res
                         }
                     }
                 }
-                if !hit_eof {
-                    last_frame.copy_from_slice(&frame_buf);
-                }
             }
 
-            let payload = if hit_eof { &last_frame } else { &frame_buf };
             if let Err(err) =
-                write_all_cancellable(stream, payload, &ctx.cancel_flag, &ctx.finish_flag)
+                write_all_cancellable(stream, &frame_buf, &ctx.cancel_flag, &ctx.finish_flag)
             {
                 drop(stdout);
                 terminate_child_slot(&ctx.decoder_child);
@@ -798,20 +1332,18 @@ fn handle_client_connection(
         Some(&ctx.finish_flag),
     ) {
         Ok(true) => {}
-        Ok(false) => return,
-        Err(err) => {
-            if !ctx.cancel_flag.load(Ordering::Acquire) && !ctx.finish_flag.load(Ordering::Acquire) {
-                ctx.record_error(err);
-            }
-            return;
-        }
+        Ok(false) | Err(_) => return,
     }
 
     let is_http = &prefix == b"POST" || &prefix == b"OPTI" || &prefix == b"GET ";
     if is_http {
         let mut pending = prefix.to_vec();
+        let mut authenticated = false;
         loop {
-            if ctx.cancel_flag.load(Ordering::Acquire) || ctx.done_flag.load(Ordering::Acquire) {
+            if ctx.cancel_flag.load(Ordering::Acquire)
+                || ctx.finish_flag.load(Ordering::Acquire)
+                || ctx.done_flag.load(Ordering::Acquire)
+            {
                 break;
             }
             let head = match read_http_head_cancellable(
@@ -823,6 +1355,18 @@ fn handle_client_connection(
                 Ok(Some(h)) => h,
                 Ok(None) => break,
                 Err(err) => {
+                    if err == "HTTP 请求头超出大小限制" {
+                        write_http_response(&mut stream, "431 Request Header Fields Too Large", false);
+                        break;
+                    }
+                    if !authenticated {
+                        if !ctx.cancel_flag.load(Ordering::Acquire)
+                            && !ctx.finish_flag.load(Ordering::Acquire)
+                        {
+                            write_http_response(&mut stream, "400 Bad Request", false);
+                        }
+                        break;
+                    }
                     if !ctx.cancel_flag.load(Ordering::Acquire)
                         && !ctx.finish_flag.load(Ordering::Acquire)
                     {
@@ -832,6 +1376,14 @@ fn handle_client_connection(
                 }
             };
 
+            if ctx.cancel_flag.load(Ordering::Acquire)
+                || ctx.finish_flag.load(Ordering::Acquire)
+                || ctx.done_flag.load(Ordering::Acquire)
+            {
+                write_http_response(&mut stream, "410 Gone", false);
+                break;
+            }
+
             if head.method == "OPTIONS" {
                 write_http_response(&mut stream, "204 No Content", head.keep_alive);
                 if !head.keep_alive {
@@ -840,12 +1392,14 @@ fn handle_client_connection(
                 continue;
             }
 
-            let expected_str = std::str::from_utf8(&ctx.expected_token).ok();
+            let token_valid = head
+                .auth_token
+                .as_deref()
+                .is_some_and(|t| constant_time_eq(t.as_bytes(), &ctx.expected_token));
 
             if head.method == "GET" && head.path == "/source-stream" {
-                if head.auth_token.as_deref() != expected_str {
+                if !token_valid {
                     write_http_response(&mut stream, "403 Forbidden", false);
-                    ctx.record_error("导出鉴权令牌校验失败".into());
                     break;
                 }
                 if let Err(err) = serve_source_stream(&mut stream, &ctx) {
@@ -866,11 +1420,11 @@ fn handle_client_connection(
                 write_http_response(&mut stream, "404 Not Found", false);
                 break;
             }
-            if head.auth_token.as_deref() != expected_str {
+            if !token_valid {
                 write_http_response(&mut stream, "403 Forbidden", false);
-                ctx.record_error("导出鉴权令牌校验失败".into());
                 break;
             }
+            authenticated = true;
             if head.content_length != ctx.frame_bytes {
                 write_http_response(&mut stream, "400 Bad Request", false);
                 ctx.record_error(format!(
@@ -885,14 +1439,13 @@ fn handle_client_connection(
                 None => ctx.implicit_frame_seq.fetch_add(1, Ordering::Relaxed),
             };
             let next_expected = ctx.next_expected_frame.load(Ordering::Acquire);
-            if !is_frame_index_in_window(frame_index, next_expected, ctx.total_frames) {
+            if !is_frame_index_in_window(
+                frame_index,
+                next_expected,
+                ctx.total_frames,
+                ctx.reorder_window,
+            ) {
                 write_http_response(&mut stream, "400 Bad Request", false);
-                ctx.record_error(format!(
-                    "导出帧序号越界: frame_index={frame_index}, 期望窗口=[{next_expected}, {})",
-                    next_expected
-                        .saturating_add(REORDER_WINDOW)
-                        .min(ctx.total_frames)
-                ));
                 break;
             }
 
@@ -954,19 +1507,9 @@ fn handle_client_connection(
     token_buf[..4].copy_from_slice(&prefix);
     match read_exact_cancellable(&mut stream, &mut token_buf[4..], &ctx.cancel_flag) {
         Ok(true) => {}
-        Ok(false) => {
-            ctx.record_error("导出鉴权令牌未发送即断开".into());
-            return;
-        }
-        Err(err) => {
-            if !ctx.cancel_flag.load(Ordering::Acquire) {
-                ctx.record_error(err);
-            }
-            return;
-        }
+        Ok(false) | Err(_) => return,
     }
-    if token_buf.as_slice() != ctx.expected_token.as_slice() {
-        ctx.record_error("导出鉴权令牌校验失败".into());
+    if !constant_time_eq(token_buf.as_slice(), ctx.expected_token.as_slice()) {
         return;
     }
 
@@ -1007,8 +1550,96 @@ fn handle_client_connection(
     }
 }
 
+fn spawn_stderr_drain(mut stderr: std::process::ChildStderr) -> JoinHandle<String> {
+    const MAX_CAPTURE_BYTES: usize = 64 * 1024;
+    thread::spawn(move || {
+        let mut captured = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if captured.len() < MAX_CAPTURE_BYTES {
+                        let remain = MAX_CAPTURE_BYTES - captured.len();
+                        captured.extend_from_slice(&buf[..n.min(remain)]);
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&captured).trim().to_string()
+    })
+}
+
+fn wait_child_cancellable(
+    mut child: Child,
+    cancel_flag: &AtomicBool,
+    temp_path: &Path,
+    stderr_thread: Option<JoinHandle<String>>,
+    label: &str,
+) -> Result<(), AppError> {
+    let status = loop {
+        if cancel_flag.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stderr_thread {
+                let _ = h.join();
+            }
+            let _ = std::fs::remove_file(temp_path);
+            return Err(AppError {
+                code: AppErrorCode::ExportCancelled,
+                message: "导出已取消".into(),
+                detail: None,
+            });
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = stderr_thread {
+                    let _ = h.join();
+                }
+                let _ = std::fs::remove_file(temp_path);
+                return Err(AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: format!("等待{label} FFmpeg 进程退出失败"),
+                    detail: Some(err.to_string()),
+                });
+            }
+        }
+    };
+    let stderr_text = stderr_thread
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if cancel_flag.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(temp_path);
+        return Err(AppError {
+            code: AppErrorCode::ExportCancelled,
+            message: "导出已取消".into(),
+            detail: None,
+        });
+    }
+    if !status.success() {
+        let _ = std::fs::remove_file(temp_path);
+        return Err(AppError {
+            code: AppErrorCode::EncoderInitFailed,
+            message: format!("{label}异常退出（退出码 {:?}）", status.code()),
+            detail: if stderr_text.is_empty() {
+                None
+            } else {
+                Some(stderr_text)
+            },
+        });
+    }
+    Ok(())
+}
+
 struct ActiveExportSession {
     port: u16,
+    is_audio_only: bool,
     output_path: PathBuf,
     temp_path: PathBuf,
     cancel_flag: Arc<AtomicBool>,
@@ -1020,11 +1651,14 @@ struct ActiveExportSession {
     conn_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
     accept_thread: Option<JoinHandle<()>>,
     writer_thread: Option<JoinHandle<Result<u64, String>>>,
+    stderr_thread: Option<JoinHandle<String>>,
 }
 
 impl ActiveExportSession {
     fn wake_listener(&self) {
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if self.port != 0 {
+            let _ = TcpStream::connect(("127.0.0.1", self.port));
+        }
     }
 
     fn shutdown_all_streams(&self) {
@@ -1050,10 +1684,50 @@ impl ActiveExportSession {
     }
 }
 
-/// 基础 1080p H.264 离线导出会话管理器，由 Tauri `app.manage` 托管。
-#[derive(Default)]
+fn select_video_encoder_from_report(
+    report: &crate::commands::export_cmd::HardwareEncoderReport,
+    format: ExportFormat,
+) -> Result<String, AppError> {
+    match format {
+        ExportFormat::Mp4H264 => {
+            if report.preferred_h264.trim().is_empty() {
+                Err(AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "未检测到任何可用的 H.264 视频编码器".into(),
+                    detail: None,
+                })
+            } else {
+                Ok(report.preferred_h264.clone())
+            }
+        }
+        ExportFormat::Mp4Hevc => {
+            if report.preferred_hevc.trim().is_empty() {
+                Err(AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "未检测到任何可用的 HEVC 视频编码器，请改用 MP4 · H.264".into(),
+                    detail: None,
+                })
+            } else {
+                Ok(report.preferred_hevc.clone())
+            }
+        }
+        ExportFormat::M4aAudio => Ok("aac".to_string()),
+    }
+}
+
+fn select_video_encoder(
+    probe_cache: &EncoderProbeCache,
+    format: ExportFormat,
+) -> Result<String, AppError> {
+    let report = probe_cache.get_or_probe(false)?;
+    select_video_encoder_from_report(&report, format)
+}
+
+/// 离线导出会话管理器（支持 H.264 / HEVC / 仅音频 M4A），由 Tauri `app.manage` 托管。
+#[derive(Default, Clone)]
 pub struct ExportManager {
-    sessions: Mutex<HashMap<String, ActiveExportSession>>,
+    sessions: Arc<Mutex<HashMap<String, ActiveExportSession>>>,
+    cancel_tokens: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
 }
 
 impl ExportManager {
@@ -1075,45 +1749,110 @@ impl ExportManager {
         request: StartExportRequest,
         emitter: ProgressEmitter,
     ) -> Result<StartExportResponse, AppError> {
-        validate_p1_export_request(&request)?;
+        validate_export_request(&request)?;
 
+        let output_path = PathBuf::from(&request.output_path);
+        let is_audio_only = request.format == ExportFormat::M4aAudio;
         let source_media = resolve_export_source_media(
             Path::new(&request.project_file_path),
             request.width,
             request.height,
+            !is_audio_only,
         )?;
+
+        let ffmpeg_bin = resolve_media_binary("ffmpeg")?;
+        let temp_path = build_temp_export_path(&output_path, request.format);
+
+        if is_audio_only {
+            let Some(audio_plan) = build_audio_filter_plan(
+                0,
+                source_media.system_audio_path.as_deref(),
+                source_media.mic_audio_path.as_deref(),
+                &request.clips,
+                &request.audio_mix,
+            ) else {
+                return Err(AppError {
+                    code: AppErrorCode::InvalidStateTransition,
+                    message: "当前工程不包含系统音或麦克风音轨，无法导出仅音频 M4A".into(),
+                    detail: None,
+                });
+            };
+            check_output_file_writable(&output_path)?;
+
+            let args = build_m4a_export_ffmpeg_args(&audio_plan, &temp_path);
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            let mut child = spawn_media_command(
+                &ffmpeg_bin,
+                &arg_refs,
+                Stdio::null(),
+                Stdio::null(),
+                Stdio::piped(),
+            )
+            .map_err(|err| AppError {
+                code: AppErrorCode::EncoderInitFailed,
+                message: "启动 M4A 音频导出 FFmpeg 子进程失败".into(),
+                detail: Some(err),
+            })?;
+            let stderr_thread = child.stderr.take().map(spawn_stderr_drain);
+
+            let seq = EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let export_id = format!("exp-{seq}");
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            self.cancel_tokens
+                .lock()
+                .insert(export_id.clone(), cancel_flag.clone());
+            self.sessions.lock().insert(
+                export_id.clone(),
+                ActiveExportSession {
+                    port: 0,
+                    is_audio_only: true,
+                    output_path,
+                    temp_path,
+                    cancel_flag,
+                    finish_flag: Arc::new(AtomicBool::new(false)),
+                    error_slot: Arc::new(Mutex::new(None)),
+                    active_streams: Arc::new(Mutex::new(HashMap::new())),
+                    encoder_child: Arc::new(Mutex::new(Some(child))),
+                    decoder_child: Arc::new(Mutex::new(None)),
+                    conn_handles: Arc::new(Mutex::new(Vec::new())),
+                    accept_thread: None,
+                    writer_thread: None,
+                    stderr_thread,
+                },
+            );
+
+            return Ok(StartExportResponse {
+                export_id,
+                frame_stream_port: 0,
+                auth_token: String::new(),
+                selected_encoder: "aac".to_string(),
+                decode_width: 0,
+                decode_height: 0,
+            });
+        }
+
+        check_output_file_writable(&output_path)?;
+
         let decode_segments = Arc::new(plan_clip_decode_segments(
             &request.clips,
             request.fps,
             request.total_frames,
         ));
-
-        let ffmpeg_bin = resolve_media_binary("ffmpeg")?;
-        let selected_encoder = probe_cache
-            .get_or_probe(false)
-            .map(|r| r.preferred_h264)
-            .unwrap_or_else(|_| "libx264".to_string());
-        let selected_encoder = if selected_encoder.trim().is_empty() {
-            "libx264".to_string()
-        } else {
-            selected_encoder
-        };
-
-        let output_path = PathBuf::from(&request.output_path);
-        if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|err| AppError {
-                code: AppErrorCode::ProjectIoError,
-                message: "创建导出目标目录失败".into(),
-                detail: Some(format!("{}: {err}", parent.display())),
-            })?;
-        }
-        let temp_path = build_temp_export_path(&output_path);
+        let selected_encoder = select_video_encoder(probe_cache, request.format)?;
+        let audio_plan = build_audio_filter_plan(
+            1,
+            source_media.system_audio_path.as_deref(),
+            source_media.mic_audio_path.as_deref(),
+            &request.clips,
+            &request.audio_mix,
+        );
 
         let args = build_export_ffmpeg_args(
             request.width,
             request.height,
             request.fps,
             &selected_encoder,
+            audio_plan.as_ref(),
             &temp_path,
         );
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1133,6 +1872,7 @@ impl ExportManager {
         let Some(mut stdin) = child.stdin.take() else {
             let _ = child.kill();
             let _ = child.wait();
+            let _ = std::fs::remove_file(&temp_path);
             return Err(AppError {
                 code: AppErrorCode::EncoderInitFailed,
                 message: "无法获取导出 FFmpeg stdin 句柄".into(),
@@ -1146,6 +1886,7 @@ impl ExportManager {
                 drop(stdin);
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&temp_path);
                 return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "无法绑定本地导出帧流端口".into(),
@@ -1159,6 +1900,7 @@ impl ExportManager {
                 drop(stdin);
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&temp_path);
                 return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "无法读取导出帧流监听端口".into(),
@@ -1170,6 +1912,7 @@ impl ExportManager {
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
+            let _ = std::fs::remove_file(&temp_path);
             return Err(AppError {
                 code: AppErrorCode::EncoderInitFailed,
                 message: "无法设置导出帧流非阻塞模式".into(),
@@ -1185,11 +1928,13 @@ impl ExportManager {
             .saturating_mul(4);
         let total_frames = request.total_frames;
 
-        let (pool_tx, pool_rx) = bounded::<Vec<u8>>(FRAME_POOL_SIZE);
-        for _ in 0..FRAME_POOL_SIZE {
+        let (max_in_flight, frame_pool_size, reorder_window) =
+            compute_export_buffer_budget(frame_bytes);
+        let (pool_tx, pool_rx) = bounded::<Vec<u8>>(frame_pool_size);
+        for _ in 0..frame_pool_size {
             let _ = pool_tx.send(vec![0u8; frame_bytes]);
         }
-        let (frame_tx, frame_rx) = bounded::<(u64, Vec<u8>)>(MAX_IN_FLIGHT);
+        let (frame_tx, frame_rx) = bounded::<(u64, Vec<u8>)>(max_in_flight);
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let finish_flag = Arc::new(AtomicBool::new(false));
@@ -1277,10 +2022,16 @@ impl ExportManager {
                 writer_done.store(true, Ordering::Release);
                 let _ = stdin.flush();
                 drop(stdin);
+                if encoded_frames < total_frames && !writer_cancel.load(Ordering::Acquire) {
+                    return Err(format!(
+                        "导出帧数不完整: 仅收到 {encoded_frames} / {total_frames} 帧"
+                    ));
+                }
                 Ok(encoded_frames)
             })
             .map_err(|err| {
                 terminate_child_slot(&encoder_child);
+                let _ = std::fs::remove_file(&temp_path);
                 AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "无法启动导出编码写入线程".into(),
@@ -1295,6 +2046,7 @@ impl ExportManager {
             decode_height: source_media.decode_height,
             fps: request.fps.max(1),
             frame_bytes,
+            reorder_window,
             total_frames,
             decode_segments,
             expected_token: Arc::new(auth_token.as_bytes().to_vec()),
@@ -1345,6 +2097,7 @@ impl ExportManager {
                         || accept_ctx.finish_flag.load(Ordering::Acquire)
                         || accept_ctx.done_flag.load(Ordering::Acquire)
                     {
+                        let _ = stream.shutdown(Shutdown::Both);
                         break;
                     }
 
@@ -1386,6 +2139,7 @@ impl ExportManager {
                 terminate_child_slot(&encoder_child);
                 terminate_child_slot(&decoder_child);
                 let _ = writer_thread.join();
+                let _ = std::fs::remove_file(&temp_path);
                 return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "无法启动导出帧监听线程".into(),
@@ -1394,10 +2148,14 @@ impl ExportManager {
             }
         };
 
+        self.cancel_tokens
+            .lock()
+            .insert(export_id.clone(), cancel_flag.clone());
         self.sessions.lock().insert(
             export_id.clone(),
             ActiveExportSession {
                 port,
+                is_audio_only: false,
                 output_path,
                 temp_path,
                 cancel_flag,
@@ -1409,6 +2167,7 @@ impl ExportManager {
                 conn_handles,
                 accept_thread: Some(accept_thread),
                 writer_thread: Some(writer_thread),
+                stderr_thread: None,
             },
         );
 
@@ -1428,6 +2187,38 @@ impl ExportManager {
             message: format!("未找到活跃的导出会话: {export_id}"),
             detail: None,
         })?;
+        let _cleanup_token = scopeguard_remove_token(&self.cancel_tokens, export_id);
+
+        if session.is_audio_only {
+            let child = session.encoder_child.lock().take().ok_or_else(|| AppError {
+                code: AppErrorCode::InvalidStateTransition,
+                message: "音频导出子进程已结束".into(),
+                detail: None,
+            })?;
+            wait_child_cancellable(
+                child,
+                &session.cancel_flag,
+                &session.temp_path,
+                session.stderr_thread.take(),
+                "M4A 音频导出",
+            )?;
+            if session.cancel_flag.load(Ordering::Acquire) {
+                let _ = std::fs::remove_file(&session.temp_path);
+                return Err(AppError {
+                    code: AppErrorCode::ExportCancelled,
+                    message: "导出已取消".into(),
+                    detail: None,
+                });
+            }
+            atomic_replace_export_file(&session.temp_path, &session.output_path)?;
+            let file_size_bytes = std::fs::metadata(&session.output_path)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            return Ok(SavedFileResponse {
+                output_path: session.output_path.to_string_lossy().into_owned(),
+                file_size_bytes,
+            });
+        }
 
         session.finish_flag.store(true, Ordering::Release);
         session.wake_listener();
@@ -1469,40 +2260,25 @@ impl ExportManager {
             });
         }
 
-        let status = session
-            .encoder_child
-            .lock()
-            .take()
-            .map(|mut c| c.wait())
-            .transpose()
-            .map_err(|err| {
-                let _ = std::fs::remove_file(&session.temp_path);
-                AppError {
-                    code: AppErrorCode::EncoderInitFailed,
-                    message: "等待导出 FFmpeg 进程退出失败".into(),
-                    detail: Some(err.to_string()),
-                }
-            })?;
-
-        if let Some(st) = status {
-            if !st.success() {
-                let _ = std::fs::remove_file(&session.temp_path);
-                return Err(AppError {
-                    code: AppErrorCode::EncoderInitFailed,
-                    message: format!("导出 FFmpeg 异常退出（退出码 {:?}）", st.code()),
-                    detail: None,
-                });
-            }
+        if let Some(child) = session.encoder_child.lock().take() {
+            wait_child_cancellable(
+                child,
+                &session.cancel_flag,
+                &session.temp_path,
+                session.stderr_thread.take(),
+                "导出",
+            )?;
         }
 
-        if let Err(err) = std::fs::rename(&session.temp_path, &session.output_path) {
+        if session.cancel_flag.load(Ordering::Acquire) {
             let _ = std::fs::remove_file(&session.temp_path);
             return Err(AppError {
-                code: AppErrorCode::ProjectIoError,
-                message: "原子替换导出目标文件失败".into(),
-                detail: Some(err.to_string()),
+                code: AppErrorCode::ExportCancelled,
+                message: "导出已取消".into(),
+                detail: None,
             });
         }
+        atomic_replace_export_file(&session.temp_path, &session.output_path)?;
 
         let file_size_bytes = std::fs::metadata(&session.output_path)
             .map(|m| m.len())
@@ -1515,16 +2291,25 @@ impl ExportManager {
     }
 
     pub fn cancel_session(&self, export_id: &str) -> Result<(), AppError> {
-        let mut session = self.sessions.lock().remove(export_id).ok_or_else(|| AppError {
-            code: AppErrorCode::InvalidStateTransition,
-            message: format!("未找到活跃的导出会话: {export_id}"),
-            detail: None,
-        })?;
+        let maybe_session = self.sessions.lock().remove(export_id);
+        let maybe_token = self.cancel_tokens.lock().remove(export_id);
+        let Some(mut session) = maybe_session else {
+            if let Some(token) = maybe_token {
+                token.store(true, Ordering::Release);
+                return Ok(());
+            }
+            return Err(AppError {
+                code: AppErrorCode::InvalidStateTransition,
+                message: format!("未找到活跃的导出会话: {export_id}"),
+                detail: None,
+            });
+        };
 
-        // 先置取消标志并终止编码/解码子进程以打破 stdin/stdout 阻塞，再关闭连接与 join 线程。
+        // 先置取消标志并立即并行向解码/编码子进程发送终止信号，同时关闭监听与全部活跃连接，
+        // 避免串行等待高内存 FFmpeg 进程退出拉长取消耗时。
         session.cancel_flag.store(true, Ordering::Release);
-        session.terminate_decoder();
-        session.terminate_encoder();
+        let decoder_child = kill_child_nowait(&session.decoder_child);
+        let encoder_child = kill_child_nowait(&session.encoder_child);
         session.wake_listener();
         session.shutdown_all_streams();
 
@@ -1535,8 +2320,38 @@ impl ExportManager {
         if let Some(h) = session.writer_thread.take() {
             let _ = h.join();
         }
-        let _ = std::fs::remove_file(&session.temp_path);
+        if let Some(h) = session.stderr_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(mut child) = decoder_child {
+            let _ = child.wait();
+        }
+        if let Some(mut child) = encoder_child {
+            let _ = child.wait();
+        }
+        remove_temp_file_with_retry(&session.temp_path);
         Ok(())
+    }
+}
+
+struct CancelTokenGuard<'a> {
+    tokens: &'a Mutex<HashMap<String, Arc<AtomicBool>>>,
+    export_id: String,
+}
+
+impl Drop for CancelTokenGuard<'_> {
+    fn drop(&mut self) {
+        self.tokens.lock().remove(&self.export_id);
+    }
+}
+
+fn scopeguard_remove_token<'a>(
+    tokens: &'a Mutex<HashMap<String, Arc<AtomicBool>>>,
+    export_id: &str,
+) -> CancelTokenGuard<'a> {
+    CancelTokenGuard {
+        tokens,
+        export_id: export_id.to_string(),
     }
 }
 
@@ -1564,23 +2379,241 @@ mod tests {
     }
 
     #[test]
-    fn validate_p1_export_allows_1080p_h264_and_rejects_out_of_scope() {
-        assert!(validate_p1_export_request(&sample_request(1920, 1080, ExportFormat::Mp4H264)).is_ok());
-        assert!(validate_p1_export_request(&sample_request(2560, 1440, ExportFormat::Mp4H264)).is_err());
-        assert!(validate_p1_export_request(&sample_request(1920, 1080, ExportFormat::Mp4Hevc)).is_err());
-        assert!(validate_p1_export_request(&sample_request(1920, 1080, ExportFormat::M4aAudio)).is_err());
+    fn validate_export_allows_12_resolutions_and_3_formats() {
+        for &(w, h) in &ALLOWED_EXPORT_RESOLUTIONS {
+            assert_eq!(w % 2, 0);
+            assert_eq!(h % 2, 0);
+            assert!(validate_export_request(&sample_request(w, h, ExportFormat::Mp4H264)).is_ok());
+            assert!(validate_export_request(&sample_request(w, h, ExportFormat::Mp4Hevc)).is_ok());
+        }
+        assert!(validate_export_request(&sample_request(0, 0, ExportFormat::M4aAudio)).is_ok());
         assert_eq!(
-            validate_p1_export_request(&sample_request(1921, 1080, ExportFormat::Mp4H264))
+            validate_export_request(&sample_request(1921, 1080, ExportFormat::Mp4H264))
                 .unwrap_err()
                 .code,
             AppErrorCode::InvalidRegionBounds
         );
+        assert_eq!(
+            validate_export_request(&sample_request(1280, 720, ExportFormat::Mp4H264))
+                .unwrap_err()
+                .code,
+            AppErrorCode::InvalidRegionBounds
+        );
+        let mut bad_fps = sample_request(1920, 1080, ExportFormat::Mp4H264);
+        bad_fps.fps = 24;
+        assert_eq!(
+            validate_export_request(&bad_fps).unwrap_err().code,
+            AppErrorCode::InvalidStateTransition
+        );
+    }
+
+    #[test]
+    fn select_video_encoder_rejects_empty_hevc() {
+        let report = crate::commands::export_cmd::HardwareEncoderReport {
+            h264: vec!["libx264".into()],
+            hevc: vec![],
+            preferred_h264: "libx264".into(),
+            preferred_hevc: String::new(),
+        };
+        assert_eq!(
+            select_video_encoder_from_report(&report, ExportFormat::Mp4H264).unwrap(),
+            "libx264"
+        );
+        assert_eq!(
+            select_video_encoder_from_report(&report, ExportFormat::Mp4Hevc)
+                .unwrap_err()
+                .code,
+            AppErrorCode::EncoderInitFailed
+        );
+    }
+
+    #[test]
+    fn audio_filter_plan_covers_4_combinations_and_pre_volume_ducking() {
+        let clips = vec![
+            TimelineClip {
+                id: "c1".into(),
+                label: "A".into(),
+                source_start: 0.5,
+                source_end: 2.0,
+            },
+            TimelineClip {
+                id: "c2".into(),
+                label: "B".into(),
+                source_start: 4.0,
+                source_end: 6.0,
+            },
+        ];
+        let mix_duck = AudioMixConfig {
+            system_volume: 90.0,
+            mic_volume: 150.0,
+            ducking_enabled: true,
+        };
+        let sys = Path::new("audio_sys.wav");
+        let mic = Path::new("audio_mic.wav");
+
+        // 组合 A：双轨 + Ducking 开启
+        let plan_a_duck = build_audio_filter_plan(1, Some(sys), Some(mic), &clips, &mix_duck)
+            .expect("combo A plan");
+        assert_eq!(plan_a_duck.inputs.len(), 2);
+        let fg = &plan_a_duck.filter_complex;
+        assert!(fg.contains("[1:a]atrim=start=0.500000:end=2.000000,asetpts=PTS-STARTPTS[sys_0]"));
+        assert!(fg.contains("[2:a]atrim=start=4.000000:end=6.000000,asetpts=PTS-STARTPTS[mic_1]"));
+        assert!(fg.contains("[sys_0][sys_1]concat=n=2:v=0:a=1[sys_cat]"));
+        assert!(fg.contains("[mic_0][mic_1]concat=n=2:v=0:a=1[mic_cat]"));
+        let split_pos = fg.find("[mic_cat]asplit=2[mic_sc][mic_pre]").unwrap();
+        let vol_pos = fg.find("[mic_pre]volume=1.5000[mic_main]").unwrap();
+        assert!(split_pos < vol_pos, "mic_sc 必须在 volume 之前分流");
+        assert!(fg.contains("sidechaincompress=threshold=0.0178:ratio=4:attack=60:release=350:level_sc=1[sys_ducked]"));
+        assert!(fg.contains("amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:attack=5:release=50[aout]"));
+
+        // 组合 A：双轨 + Ducking 关闭
+        let mix_no_duck = AudioMixConfig {
+            ducking_enabled: false,
+            ..mix_duck.clone()
+        };
+        let plan_a_plain = build_audio_filter_plan(1, Some(sys), Some(mic), &clips, &mix_no_duck)
+            .expect("combo A plain");
+        assert!(!plan_a_plain.filter_complex.contains("sidechaincompress"));
+        assert!(plan_a_plain
+            .filter_complex
+            .contains("[sys_vol][mic_main]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891[aout]"));
+
+        // 组合 B：仅系统音
+        let plan_b =
+            build_audio_filter_plan(0, Some(sys), None, &clips, &mix_duck).expect("combo B");
+        assert_eq!(plan_b.inputs, vec![sys.to_path_buf()]);
+        assert!(plan_b
+            .filter_complex
+            .ends_with("[sys_cat]volume=0.9000,alimiter=limit=0.891[aout]"));
+
+        // 组合 C：仅麦克风
+        let plan_c =
+            build_audio_filter_plan(0, None, Some(mic), &clips, &mix_duck).expect("combo C");
+        assert_eq!(plan_c.inputs, vec![mic.to_path_buf()]);
+        assert!(plan_c
+            .filter_complex
+            .ends_with("[mic_cat]volume=1.5000,alimiter=limit=0.891[aout]"));
+
+        // 组合 D：双轨均无
+        assert!(build_audio_filter_plan(0, None, None, &clips, &mix_duck).is_none());
+    }
+
+    #[test]
+    fn export_and_raw_ffmpeg_args_match_contract() {
+        let hevc_args = build_export_ffmpeg_args(
+            3840,
+            2160,
+            60,
+            "hevc_nvenc",
+            None,
+            Path::new(r"C:\tmp\out.mp4.part.mp4"),
+        );
+        assert!(hevc_args.windows(2).any(|w| w == ["-tag:v", "hvc1"]));
+        assert!(hevc_args.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
+        assert!(hevc_args.windows(2).any(|w| w == ["-movflags", "+faststart"]));
+        assert!(!hevc_args.iter().any(|a| a == "-c:a" || a == "-filter_complex"));
+
+        let plan = AudioFilterPlan {
+            inputs: vec![PathBuf::from("audio_sys.wav")],
+            filter_complex: "[0:a]asetpts=PTS-STARTPTS[sys_cat];[sys_cat]volume=1.0000,alimiter=limit=0.891[aout]".into(),
+            output_label: "[aout]",
+        };
+        let m4a_args = build_m4a_export_ffmpeg_args(&plan, Path::new(r"C:\tmp\a.m4a.part.m4a"));
+        assert!(m4a_args.iter().any(|a| a == "-vn"));
+        assert!(m4a_args.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(m4a_args.windows(2).any(|w| w == ["-b:a", "256k"]));
+        assert!(m4a_args.windows(2).any(|w| w == ["-ar", "48000"]));
+        assert!(m4a_args.windows(2).any(|w| w == ["-movflags", "+faststart"]));
+
+        let raw_args = build_save_raw_ffmpeg_args(
+            Path::new("raw_screen.mp4"),
+            Some(Path::new("audio_sys.wav")),
+            None,
+            Path::new(r"C:\tmp\raw.mp4.part.mp4"),
+        );
+        assert!(raw_args.windows(2).any(|w| w == ["-c:v", "copy"]));
+        assert!(raw_args.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(raw_args.windows(2).any(|w| w == ["-b:a", "192k"]));
+        assert!(raw_args.windows(2).any(|w| w == ["-movflags", "+faststart"]));
+    }
+
+    #[test]
+    fn check_output_file_writable_detects_exclusive_lock() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let file_path = std::env::temp_dir().join(format!(
+            "xstudio-lock-test-{nanos}-{}.mp4",
+            std::process::id()
+        ));
+        let holder = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(1) // FILE_SHARE_READ (simulates media player holding file)
+            .open(&file_path)
+            .unwrap();
+        let err = check_output_file_writable(&file_path).expect_err("locked file must fail");
+        assert_eq!(err.code, AppErrorCode::OutputFileLocked);
+        drop(holder);
+        assert!(check_output_file_writable(&file_path).is_ok());
+        let _ = std::fs::remove_file(&file_path);
+    }
+
+    #[test]
+    fn m4a_export_rejects_combo_d_silent_project() {
+        use crate::project::storage::{
+            build_initial_project, save_project_atomic, InitialProjectParams, PROJECT_FILE_NAME,
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("xstudio-m4a-silent-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project_file = dir.join(PROJECT_FILE_NAME);
+        let project = build_initial_project(InitialProjectParams {
+            project_id: "silent-1".into(),
+            title: "silent".into(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_sec: 1.0,
+            has_system_audio: false,
+            has_mic_audio: false,
+            markers: Vec::new(),
+        });
+        save_project_atomic(&project_file, &project).unwrap();
+        if resolve_media_binary("ffmpeg").is_ok() {
+            let manager = ExportManager::default();
+            let cache = EncoderProbeCache::default();
+            let req = StartExportRequest {
+                project_file_path: project_file.to_string_lossy().into_owned(),
+                output_path: dir.join("out.m4a").to_string_lossy().into_owned(),
+                width: 0,
+                height: 0,
+                fps: 30,
+                format: ExportFormat::M4aAudio,
+                total_frames: 0,
+                clips: project.clips,
+                audio_mix: project.audio_mix,
+            };
+            let err = manager
+                .start_session_with_emitter(&cache, req, Arc::new(|_| {}))
+                .expect_err("silent project must reject M4A");
+            assert_eq!(err.code, AppErrorCode::InvalidStateTransition);
+            assert!(err.message.contains("M4A"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn temp_export_path_and_auth_token_format() {
-        let part = build_temp_export_path(Path::new(r"C:\tmp\demo.mp4"));
-        assert!(part.to_string_lossy().ends_with("demo.mp4.part.mp4"));
+        let part_mp4 = build_temp_export_path(Path::new(r"C:\tmp\demo.mp4"), ExportFormat::Mp4H264);
+        assert!(part_mp4.to_string_lossy().ends_with("demo.mp4.part.mp4"));
+        let part_m4a = build_temp_export_path(Path::new(r"C:\tmp\demo.m4a"), ExportFormat::M4aAudio);
+        assert!(part_m4a.to_string_lossy().ends_with("demo.m4a.part.m4a"));
         let token = generate_auth_token(1);
         assert_eq!(token.len(), AUTH_TOKEN_LEN);
         assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
@@ -1640,11 +2673,37 @@ mod tests {
 
     #[test]
     fn reorder_window_rejects_past_and_far_future_frames() {
-        assert!(is_frame_index_in_window(0, 0, 10));
-        assert!(is_frame_index_in_window(REORDER_WINDOW - 1, 0, 10));
-        assert!(!is_frame_index_in_window(REORDER_WINDOW, 0, 10));
-        assert!(!is_frame_index_in_window(1, 2, 10));
-        assert!(!is_frame_index_in_window(10, 8, 10));
+        let window = DEFAULT_FRAME_POOL_SIZE as u64;
+        assert!(is_frame_index_in_window(0, 0, 10, window));
+        assert!(is_frame_index_in_window(window - 1, 0, 10, window));
+        assert!(!is_frame_index_in_window(window, 0, 10, window));
+        assert!(!is_frame_index_in_window(1, 2, 10, window));
+        assert!(!is_frame_index_in_window(10, 8, 10, window));
+    }
+
+    #[test]
+    fn export_buffer_budget_shrinks_for_4k_frames() {
+        let bytes_1080p = 1920 * 1080 * 4;
+        assert_eq!(compute_export_buffer_budget(bytes_1080p), (2, 4, 4));
+        let bytes_2k = 2560 * 1440 * 4;
+        assert_eq!(compute_export_buffer_budget(bytes_2k), (2, 4, 4));
+        let bytes_4k = 3840 * 2160 * 4;
+        assert_eq!(compute_export_buffer_budget(bytes_4k), (1, 2, 2));
+        // 4K 下 Rust 侧输出池（2 帧）+ 源帧单缓冲（1 帧）合计 <= 100 MiB。
+        let (_, pool_4k, _) = compute_export_buffer_budget(bytes_4k);
+        assert!((pool_4k + 1) * bytes_4k < 100 * 1024 * 1024);
+    }
+
+    #[test]
+    fn auth_token_is_unique_csprng_and_constant_time_checked() {
+        let t1 = generate_auth_token(42);
+        let t2 = generate_auth_token(42);
+        assert_eq!(t1.len(), AUTH_TOKEN_LEN);
+        assert_eq!(t2.len(), AUTH_TOKEN_LEN);
+        assert_ne!(t1, t2, "相同 seq 也必须生成不可预测的不同随机令牌");
+        assert!(constant_time_eq(t1.as_bytes(), t1.as_bytes()));
+        assert!(!constant_time_eq(t1.as_bytes(), t2.as_bytes()));
+        assert!(!constant_time_eq(b"short", t1.as_bytes()));
     }
 
     #[test]
@@ -1670,6 +2729,29 @@ mod tests {
         flag.store(true, Ordering::Release);
         let err = handle.join().unwrap().unwrap_err();
         assert!(err.contains("取消"));
+    }
+
+    #[test]
+    fn read_http_head_cancellable_treats_idle_reset_as_eof() {
+        struct AlwaysReset;
+        impl Read for AlwaysReset {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "wsaeconnreset 10054",
+                ))
+            }
+        }
+        let cancel = AtomicBool::new(false);
+        let finish = AtomicBool::new(false);
+        let mut pending = Vec::new();
+        let res = read_http_head_cancellable(&mut AlwaysReset, &mut pending, &cancel, &finish);
+        assert!(matches!(res, Ok(None)));
+
+        // Non-empty pending header still fails on abrupt reset.
+        let mut partial = b"POST /frame".to_vec();
+        let err = read_http_head_cancellable(&mut AlwaysReset, &mut partial, &cancel, &finish);
+        assert!(err.is_err());
     }
 
     #[test]
@@ -1765,8 +2847,8 @@ mod tests {
         let req = StartExportRequest {
             project_file_path: project_file.to_string_lossy().into_owned(),
             output_path: out_mp4.to_string_lossy().into_owned(),
-            width: 64,
-            height: 64,
+            width: 1920,
+            height: 1080,
             fps: 30,
             format: ExportFormat::Mp4H264,
             total_frames: 2,
@@ -1784,7 +2866,8 @@ mod tests {
         assert_eq!(resp.decode_width, 64);
         assert_eq!(resp.decode_height, 64);
 
-        let frame_bytes = 64 * 64 * 4;
+        let decode_frame_bytes = 64 * 64 * 4;
+        let out_frame_bytes = 1920 * 1080 * 4;
         // 1. Pull source stream (2 frames)
         let mut src_conn = TcpStream::connect(("127.0.0.1", resp.frame_stream_port)).unwrap();
         let get_req = format!(
@@ -1797,7 +2880,7 @@ mod tests {
         let head_end = raw_resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let head_str = std::str::from_utf8(&raw_resp[..head_end]).unwrap();
         assert!(head_str.starts_with("HTTP/1.1 200 OK"));
-        assert_eq!(raw_resp.len() - (head_end + 4), frame_bytes * 2);
+        assert_eq!(raw_resp.len() - (head_end + 4), decode_frame_bytes * 2);
 
         // 2. Second /source-stream must return 409 Conflict
         let mut src_conn2 = TcpStream::connect(("127.0.0.1", resp.frame_stream_port)).unwrap();
@@ -1808,12 +2891,30 @@ mod tests {
             .unwrap()
             .starts_with("HTTP/1.1 409 Conflict"));
 
+        // 2b. Unauthenticated probes (0-byte, 1-byte, truncated raw token, invalid Content-Length) must NOT poison the session.
+        drop(TcpStream::connect(("127.0.0.1", resp.frame_stream_port)).unwrap());
+        {
+            let mut short_conn = TcpStream::connect(("127.0.0.1", resp.frame_stream_port)).unwrap();
+            let _ = short_conn.write_all(b"G");
+        }
+        {
+            let mut raw_short = TcpStream::connect(("127.0.0.1", resp.frame_stream_port)).unwrap();
+            let _ = raw_short.write_all(b"HEAD / HTTP/1.1\r\n");
+        }
+        {
+            let mut bad_cl = TcpStream::connect(("127.0.0.1", resp.frame_stream_port)).unwrap();
+            let _ = bad_cl.write_all(b"GET /source-stream HTTP/1.1\r\nContent-Length: nope\r\n\r\n");
+            let mut r = Vec::new();
+            let _ = bad_cl.read_to_end(&mut r);
+            assert!(String::from_utf8_lossy(&r).starts_with("HTTP/1.1 400 Bad Request"));
+        }
+
         // 3. POST frame 1 before frame 0 (out-of-order within reorder window)
-        let frame_payload = vec![0x80u8; frame_bytes];
+        let frame_payload = vec![0x80u8; out_frame_bytes];
         for idx in [1u64, 0u64] {
             let mut c = TcpStream::connect(("127.0.0.1", resp.frame_stream_port)).unwrap();
             let post_head = format!(
-                "POST /frame HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Auth-Token: {}\r\nX-Frame-Index: {idx}\r\nContent-Length: {frame_bytes}\r\nConnection: close\r\n\r\n",
+                "POST /frame HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Auth-Token: {}\r\nX-Frame-Index: {idx}\r\nContent-Length: {out_frame_bytes}\r\nConnection: close\r\n\r\n",
                 resp.auth_token
             );
             c.write_all(post_head.as_bytes()).unwrap();
@@ -1830,15 +2931,15 @@ mod tests {
         let saved = manager.finish_session(&resp.export_id).unwrap();
         assert!(Path::new(&saved.output_path).is_file());
         assert!(saved.file_size_bytes > 0);
-        assert!(!build_temp_export_path(&out_mp4).exists());
+        assert!(!build_temp_export_path(&out_mp4, ExportFormat::Mp4H264).exists());
 
-        // 4. Test 403 rejection & cancel cleanup of .part.mp4
+        // 4. Test 403/431/400 rejection (without poisoning session) & cancel cleanup < 1000ms
         let out_cancel = dir.join("cancel.mp4");
         let req2 = StartExportRequest {
             project_file_path: project_file.to_string_lossy().into_owned(),
             output_path: out_cancel.to_string_lossy().into_owned(),
-            width: 64,
-            height: 64,
+            width: 1920,
+            height: 1080,
             fps: 30,
             format: ExportFormat::Mp4H264,
             total_frames: 2,
@@ -1864,9 +2965,43 @@ mod tests {
             .unwrap()
             .starts_with("HTTP/1.1 403 Forbidden"));
 
+        // Oversized HTTP header must return 431 and close.
+        let mut big_conn = TcpStream::connect(("127.0.0.1", resp2.frame_stream_port)).unwrap();
+        let big_prefix = "GET /source-stream HTTP/1.1\r\nX-Pad: ";
+        let pad_len = MAX_HTTP_HEADER_BYTES.saturating_sub(big_prefix.len());
+        let big_header = format!("{big_prefix}{}", "a".repeat(pad_len));
+        big_conn.write_all(big_header.as_bytes()).unwrap();
+        let mut big_resp = Vec::new();
+        let _ = big_conn.read_to_end(&mut big_resp);
+        let big_text = String::from_utf8_lossy(&big_resp);
+        assert!(
+            big_text.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+            "unexpected 431 response: {big_text:?}"
+        );
+
+        // Out-of-window X-Frame-Index must return 400 and close.
+        let mut oob_conn = TcpStream::connect(("127.0.0.1", resp2.frame_stream_port)).unwrap();
+        let oob_req = format!(
+            "POST /frame HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Auth-Token: {}\r\nX-Frame-Index: 99\r\nContent-Length: {out_frame_bytes}\r\nConnection: close\r\n\r\n",
+            resp2.auth_token
+        );
+        oob_conn.write_all(oob_req.as_bytes()).unwrap();
+        let mut oob_resp = Vec::new();
+        oob_conn.read_to_end(&mut oob_resp).unwrap();
+        assert!(std::str::from_utf8(&oob_resp)
+            .unwrap()
+            .starts_with("HTTP/1.1 400 Bad Request"));
+
+        let cancel_started = Instant::now();
         manager.cancel_session(&resp2.export_id).unwrap();
-        assert!(!build_temp_export_path(&out_cancel).exists());
+        assert!(
+            cancel_started.elapsed() < Duration::from_millis(1000),
+            "cancel_session 耗时超出 1000ms: {:?}",
+            cancel_started.elapsed()
+        );
+        assert!(!build_temp_export_path(&out_cancel, ExportFormat::Mp4H264).exists());
         assert!(!out_cancel.exists());
+        assert!(TcpStream::connect(("127.0.0.1", resp2.frame_stream_port)).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

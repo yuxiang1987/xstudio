@@ -1,8 +1,8 @@
 {
   "project": "XStudio",
   "version": "1.0.0",
-  "updatedAt": "2026-12-18T12:35:28+08:00",
-  "currentPhaseId": "P3",
+  "updatedAt": "2026-12-18T15:00:08+08:00",
+  "currentPhaseId": "P4",
   "phases": [
     {
       "id": "P0",
@@ -51,14 +51,14 @@
       "category": "core",
       "schedule": "第 3-4 周 (D13 - D20)",
       "durationDays": 8,
-      "status": "in_progress",
+      "status": "accepted",
       "signOffDirectors": [
         "product-design-director",
         "technical-director",
         "frontend-editor-director"
       ],
       "exitGate": "严重性能缺陷 BUG-001（导出速度慢）已完成提速优化并附优化前后实测导出速度对比；PRD V1.0 范围矩阵内的 6 大必做子模块与 14 项 Windows 快捷键 100% 落地可用，6 项 Non-Goals 排除项零越界混入。",
-      "acceptedAt": null
+      "acceptedAt": "2026-12-18T14:13:44+08:00"
     },
     {
       "id": "P4",
@@ -66,7 +66,7 @@
       "category": "core",
       "schedule": "第 5 周 (D21 - D25)",
       "durationDays": 5,
-      "status": "pending",
+      "status": "in_progress",
       "signOffDirectors": [
         "frontend-editor-director",
         "technical-director"
@@ -426,9 +426,9 @@
         "docs/PRD.md:58-62, 240-264, 298-318",
         "docs/UI-DESIGN-SPEC.md:563-601, 745-765"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-18T14:13:44+08:00] bun run typecheck (tsc --noEmit exit 0); bun test (45 pass, 0 fail across 7 files); bun run build (vite build exit 0, 820ms); src-tauri 未改动; product-design-director 复审通过并闭环 4 项阻断项",
+      "completedAt": "2026-12-18T14:13:44+08:00"
     },
     {
       "id": "P3-T4",
@@ -445,9 +445,9 @@
         "docs/TDD.md:719, 868-900",
         "docs/PRD.md:52-57, 274-286"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-18T13:02:55+08:00] cargo check exit 0 (1 pre-existing warning: error.rs:33 not_implemented); cargo test --lib exit 0 (68 passed, 0 failed); bun run typecheck exit 0; bun test exit 0 (38 passed, 0 failed); bun run build exit 0 (847ms); ffprobe 20261217_143435.xstudio: save_raw h264 24.750000s + aac 48000Hz 184315bps, m4a_audio combo A ducking 2-clip aac 48000Hz 3.997333s 204623bps, HEVC libx265 2560x1440 codec_tag_string=hvc1 pix_fmt=yuv420p",
+      "completedAt": "2026-12-18T13:02:55+08:00"
     },
     {
       "id": "P4-T1",
@@ -464,9 +464,9 @@
       "specRefs": [
         "docs/TDD.md:832-867"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-18T14:32:28+08:00] bun run typecheck(0, 1647ms); bun test(0, 49/49, 8 files); bun run build(0, 892ms); cargo check(0, 1.04s, 0 new warnings); cargo test --lib(0, 71/71, 5.06s). 4K 60FPS real sample(20261217_143435.xstudio, 120 frames/2.0s, dual-track audio+ducking, libx264, 25ms sampling): ffprobe video h264 3840x2160 yuv420p 60/1 nb_frames=120 duration=2.000000 bit_rate=724936, audio aac 48000 duration=1.877333 bit_rate=157015; Rust xstudio_lib PeakWorkingSet64=109,268,992 B (104.21 MiB, Private=96.81 MiB, <=150MB); Bun simulated Worker WorkingSet64=231,714,816 B (220.98 MiB); FFmpeg libx264 4K60 single=3,676,499,968 B (3,506.18 MiB), sum(2 procs)=4,752,859,136 B (4,532.68 MiB). Note: total pipeline including WebView2/Worker runtime and libx264 exceeds 150MB; 150MB target verified on XStudio Rust export process bounded pool. Cancel benchmark(600 frames, cancel after 15 frames): 61ms (down from 2140ms via parallel kill_child_nowait), REMAINING_FFMPEG=0, REMAINING_PARTS=0. Real WebView2 4K 60FPS UI zero-jank, VideoFrame rendering compatibility, and WebView2 process memory remain pending owner local GUI verification. B1 (unauthenticated/0-byte reset poisoning) fixed and approved by technical-director.",
+      "completedAt": "2026-12-18T14:32:28+08:00"
     },
     {
       "id": "P4-T2",
@@ -483,9 +483,9 @@
       "specRefs": [
         "docs/TDD.md:778, 812-822"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-18T14:43:54+08:00] bun run typecheck exit 0 (tsc --noEmit); bun test exit 0 (58 pass, 0 fail across 10 files in 160ms); bun run build exit 0 (built in 832ms). Added PlaybackController (src/renderer/playbackController.ts) with seeking coalescing and PreviewAudioMixer (src/renderer/previewAudioMixer.ts) with dual-stream WebAudio pre-fader sidechain ducking (threshold 0.0178/-35dBFS, 4:1, 60ms/350ms, max -12dB, -1.0 dBTP limiter, ANALYSER_FFT_SIZE=1024), wired into src/windows/EditorMainWindow.tsx with unified audioSessionKey and dispose track reset. Reused existing BoundedLruCache(2) and 0.05 smoothness quantization in src/core/pointerTrack.ts. Pending manual GUI verification on real WebView2 for 30-min 60 FPS playback and dual-track audio listening.",
+      "completedAt": "2026-12-18T14:43:54+08:00"
     },
     {
       "id": "P4-T3",
@@ -503,9 +503,9 @@
         "docs/TDD.md:786",
         "docs/PRD.md:186"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-18T15:00:08+08:00] frontend-editor-director 只读收口审查通过；bun run typecheck (exit 0, tsc --noEmit)；bun test src/core/pointerTrack.test.ts (exit 0, 14 pass, 0 fail)；bun test (exit 0, 64 pass, 0 fail across 10 files)；bun run build (exit 0, built in 907ms)。",
+      "completedAt": "2026-12-18T15:00:08+08:00"
     },
     {
       "id": "P4-T4",

@@ -72,25 +72,37 @@ pub fn start_export_session(
 }
 
 #[tauri::command]
-pub fn finish_export_session(
+pub async fn finish_export_session(
     manager: State<'_, ExportManager>,
     hotkeys: State<'_, HotkeyRegistryState>,
     export_id: String,
 ) -> Result<SavedFileResponse, AppError> {
-    let res = manager.finish_session(&export_id);
+    let manager = manager.inner().clone();
+    let id_for_task = export_id.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || manager.finish_session(&id_for_task)).await;
     hotkeys.mark_export_ended(&export_id);
-    res
+    res.map_err(|err| AppError {
+        code: AppErrorCode::EncoderInitFailed,
+        message: "导出封装任务执行中断".into(),
+        detail: Some(err.to_string()),
+    })?
 }
 
 #[tauri::command]
-pub fn cancel_export_session(
+pub async fn cancel_export_session(
     manager: State<'_, ExportManager>,
     hotkeys: State<'_, HotkeyRegistryState>,
     export_id: String,
 ) -> Result<(), AppError> {
-    let res = manager.cancel_session(&export_id);
+    let manager = manager.inner().clone();
+    let id_for_task = export_id.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || manager.cancel_session(&id_for_task)).await;
     hotkeys.mark_export_ended(&export_id);
-    res
+    res.map_err(|err| AppError {
+        code: AppErrorCode::EncoderInitFailed,
+        message: "取消导出任务执行中断".into(),
+        detail: Some(err.to_string()),
+    })?
 }
 
 #[cfg(test)]

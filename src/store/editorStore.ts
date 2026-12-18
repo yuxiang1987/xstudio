@@ -2,6 +2,7 @@
 // High-frequency playback time stays outside this store (driven via refs in EditorMainWindow).
 
 import { useSyncExternalStore } from 'react';
+import type { InspectorRoute } from '../core/editorWorkbench';
 import { DEFAULT_HISTORY_LIMIT, HistoryStack } from '../core/historyStack';
 import {
   addManualZoomClip,
@@ -9,12 +10,16 @@ import {
   rippleDeleteClip,
   splitClipAt,
 } from '../core/timelineOps';
-import type { PointerTrackFile, ProjectAssetUrls, ProjectSchema } from '../core/types';
+import type { Marker, PointerTrackFile, ProjectAssetUrls, ProjectSchema } from '../core/types';
 
 export type TimelineTool = 'select' | 'razor';
+export type ThemeMode = 'light' | 'dark';
+export type PreviewQuality = 'smooth' | 'original';
+
 export type SelectionTarget =
   | { kind: 'clip'; id: string }
   | { kind: 'zoom'; id: string }
+  | { kind: 'marker'; id: string }
   | null;
 
 export interface ToastMessage {
@@ -29,18 +34,21 @@ export interface EditorState {
   pointerTrack: PointerTrackFile | null;
   tool: TimelineTool;
   selection: SelectionTarget;
+  inspectorRoute: InspectorRoute;
   pxPerSec: number;
   snapEnabled: boolean;
   isPlaying: boolean;
   isExportOpen: boolean;
+  theme: ThemeMode;
+  previewQuality: PreviewQuality;
   canUndo: boolean;
   canRedo: boolean;
   toast: ToastMessage | null;
 }
 
-const MIN_PX_PER_SEC = 32;
-const MAX_PX_PER_SEC = 110;
-const DEFAULT_PX_PER_SEC = 56;
+export const MIN_PX_PER_SEC = 32;
+export const MAX_PX_PER_SEC = 110;
+export const DEFAULT_PX_PER_SEC = 56;
 
 const history = new HistoryStack<ProjectSchema>(DEFAULT_HISTORY_LIMIT);
 const listeners = new Set<() => void>();
@@ -54,10 +62,13 @@ let state: EditorState = {
   pointerTrack: null,
   tool: 'select',
   selection: null,
+  inspectorRoute: { kind: 'overview' },
   pxPerSec: DEFAULT_PX_PER_SEC,
   snapEnabled: true,
   isPlaying: false,
   isExportOpen: false,
+  theme: 'light',
+  previewQuality: 'original',
   canUndo: false,
   canRedo: false,
   toast: null,
@@ -129,8 +140,25 @@ export function setLoadedProject(
     assetUrls,
     pointerTrack,
     selection: firstClipId ? { kind: 'clip', id: firstClipId } : null,
+    inspectorRoute: { kind: 'overview' },
     tool: 'select',
     isPlaying: false,
+    ...syncHistoryFlags(),
+  });
+}
+
+export function clearLoadedProject(): void {
+  history.clear();
+  setState({
+    projectFilePath: null,
+    project: null,
+    assetUrls: null,
+    pointerTrack: null,
+    selection: null,
+    inspectorRoute: { kind: 'overview' },
+    tool: 'select',
+    isPlaying: false,
+    isExportOpen: false,
     ...syncHistoryFlags(),
   });
 }
@@ -140,7 +168,17 @@ export function setTool(tool: TimelineTool): void {
 }
 
 export function setSelection(selection: SelectionTarget): void {
-  setState({ selection });
+  let nextRoute = state.inspectorRoute;
+  if (selection?.kind === 'zoom') {
+    nextRoute = { kind: 'zoomClip', clipId: selection.id };
+  } else if (state.inspectorRoute.kind === 'zoomClip') {
+    nextRoute = { kind: 'overview' };
+  }
+  setState({ selection, inspectorRoute: nextRoute });
+}
+
+export function setInspectorRoute(inspectorRoute: InspectorRoute): void {
+  setState({ inspectorRoute });
 }
 
 export function setPxPerSec(pxPerSec: number): void {
@@ -164,6 +202,16 @@ export function setIsExportOpen(isExportOpen: boolean): void {
   setState({ isExportOpen });
 }
 
+export function toggleTheme(): void {
+  setState({ theme: state.theme === 'light' ? 'dark' : 'light' });
+}
+
+export function setPreviewQuality(previewQuality: PreviewQuality): void {
+  if (previewQuality !== state.previewQuality) {
+    setState({ previewQuality });
+  }
+}
+
 export function beginProjectTransaction(): void {
   if (!state.project) {
     return;
@@ -176,7 +224,9 @@ export function updateProjectLive(updater: (prev: ProjectSchema) => ProjectSchem
     return;
   }
   const next = updater(state.project);
-  setState({ project: next });
+  if (next !== state.project) {
+    setState({ project: next });
+  }
 }
 
 export function commitProjectTransaction(): boolean {
@@ -187,6 +237,24 @@ export function commitProjectTransaction(): boolean {
   const committed = history.commitTransaction(state.project);
   setState(syncHistoryFlags());
   return committed;
+}
+
+export function applyProjectStep(
+  updater: (prev: ProjectSchema) => ProjectSchema,
+): ProjectSchema | null {
+  if (!state.project) {
+    return null;
+  }
+  const next = updater(state.project);
+  if (next === state.project) {
+    return null;
+  }
+  history.pushStep(state.project);
+  setState({
+    project: next,
+    ...syncHistoryFlags(),
+  });
+  return next;
 }
 
 export function splitClipAction(clipId: string, outputSplitTime: number): ProjectSchema | null {
@@ -203,9 +271,106 @@ export function splitClipAction(clipId: string, outputSplitTime: number): Projec
     project: result.project,
     tool: 'select',
     selection: { kind: 'clip', id: result.rightClipId },
+    inspectorRoute: state.inspectorRoute.kind === 'zoomClip' ? { kind: 'overview' } : state.inspectorRoute,
     ...syncHistoryFlags(),
   });
   return result.project;
+}
+
+export function addMarkerAction(outputTime: number, label?: string): ProjectSchema | null {
+  if (!state.project) {
+    return null;
+  }
+  const time = Math.max(0, Math.round(outputTime * 1000) / 1000);
+  const nextIndex = state.project.markers.length + 1;
+  const marker: Marker = {
+    id: `marker-${Date.now()}-${nextIndex}`,
+    time,
+    label: label?.trim() || `标记 #${nextIndex}`,
+  };
+  const nextMarkers = [...state.project.markers, marker].sort((a, b) => a.time - b.time);
+  const next: ProjectSchema = {
+    ...state.project,
+    markers: nextMarkers,
+  };
+  history.pushStep(state.project);
+  setState({
+    project: next,
+    selection: { kind: 'marker', id: marker.id },
+    inspectorRoute: state.inspectorRoute.kind === 'zoomClip' ? { kind: 'overview' } : state.inspectorRoute,
+    ...syncHistoryFlags(),
+  });
+  return next;
+}
+
+export function renameMarkerAction(markerId: string, label: string): ProjectSchema | null {
+  if (!state.project) {
+    return null;
+  }
+  const trimmed = label.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const existing = state.project.markers.find((m) => m.id === markerId);
+  if (!existing || existing.label === trimmed) {
+    return null;
+  }
+  const next: ProjectSchema = {
+    ...state.project,
+    markers: state.project.markers.map((m) => (m.id === markerId ? { ...m, label: trimmed } : m)),
+  };
+  history.pushStep(state.project);
+  setState({
+    project: next,
+    ...syncHistoryFlags(),
+  });
+  return next;
+}
+
+export function removeMarkerAction(markerId: string): ProjectSchema | null {
+  if (!state.project) {
+    return null;
+  }
+  const nextMarkers = state.project.markers.filter((m) => m.id !== markerId);
+  if (nextMarkers.length === state.project.markers.length) {
+    return null;
+  }
+  const next: ProjectSchema = {
+    ...state.project,
+    markers: nextMarkers,
+  };
+  history.pushStep(state.project);
+  setState({
+    project: next,
+    selection:
+      state.selection?.kind === 'marker' && state.selection.id === markerId
+        ? null
+        : state.selection,
+    ...syncHistoryFlags(),
+  });
+  return next;
+}
+
+export function removeZoomByIdAction(zoomId: string): ProjectSchema | null {
+  if (!state.project) {
+    return null;
+  }
+  const next = removeZoomClip(state.project, zoomId);
+  if (!next) {
+    return null;
+  }
+  history.pushStep(state.project);
+  setState({
+    project: next,
+    selection:
+      state.selection?.kind === 'zoom' && state.selection.id === zoomId ? null : state.selection,
+    inspectorRoute:
+      state.inspectorRoute.kind === 'zoomClip' && state.inspectorRoute.clipId === zoomId
+        ? { kind: 'overview' }
+        : state.inspectorRoute,
+    ...syncHistoryFlags(),
+  });
+  return next;
 }
 
 export function deleteSelectedAction(): ProjectSchema | null {
@@ -214,18 +379,12 @@ export function deleteSelectedAction(): ProjectSchema | null {
     return null;
   }
 
+  if (selection.kind === 'marker') {
+    return removeMarkerAction(selection.id);
+  }
+
   if (selection.kind === 'zoom') {
-    const next = removeZoomClip(project, selection.id);
-    if (!next) {
-      return null;
-    }
-    history.pushStep(project);
-    setState({
-      project: next,
-      selection: null,
-      ...syncHistoryFlags(),
-    });
-    return next;
+    return removeZoomByIdAction(selection.id);
   }
 
   const result = rippleDeleteClip(project, selection.id);
@@ -234,11 +393,18 @@ export function deleteSelectedAction(): ProjectSchema | null {
     return null;
   }
   history.pushStep(project);
+  const nextSelection: SelectionTarget = result.nextSelectedClipId
+    ? { kind: 'clip', id: result.nextSelectedClipId }
+    : null;
+  const currentRoute = state.inspectorRoute;
   setState({
     project: result.project,
-    selection: result.nextSelectedClipId
-      ? { kind: 'clip', id: result.nextSelectedClipId }
-      : null,
+    selection: nextSelection,
+    inspectorRoute:
+      currentRoute.kind === 'zoomClip' &&
+      !result.project.zooms.some((z) => z.id === currentRoute.clipId)
+        ? { kind: 'overview' }
+        : currentRoute,
     ...syncHistoryFlags(),
   });
   return result.project;
@@ -251,7 +417,10 @@ export function addZoomAction(outputTime: number): ProjectSchema | null {
   const result = addManualZoomClip(state.project, outputTime);
   if (!result.ok) {
     if (result.reason === 'inside_existing' && result.existingZoomId) {
-      setState({ selection: { kind: 'zoom', id: result.existingZoomId } });
+      setState({
+        selection: { kind: 'zoom', id: result.existingZoomId },
+        inspectorRoute: { kind: 'zoomClip', clipId: result.existingZoomId },
+      });
     }
     showToast(result.message);
     return null;
@@ -260,9 +429,21 @@ export function addZoomAction(outputTime: number): ProjectSchema | null {
   setState({
     project: result.project,
     selection: { kind: 'zoom', id: result.zoom.id },
+    inspectorRoute: { kind: 'zoomClip', clipId: result.zoom.id },
     ...syncHistoryFlags(),
   });
   return result.project;
+}
+
+function sanitizeSelection(project: ProjectSchema, selection: SelectionTarget): SelectionTarget {
+  if (!selection) return null;
+  if (selection.kind === 'clip') {
+    return project.clips.some((c) => c.id === selection.id) ? selection : null;
+  }
+  if (selection.kind === 'zoom') {
+    return project.zooms.some((z) => z.id === selection.id) ? selection : null;
+  }
+  return project.markers.some((m) => m.id === selection.id) ? selection : null;
 }
 
 export function undoAction(): ProjectSchema | null {
@@ -271,10 +452,17 @@ export function undoAction(): ProjectSchema | null {
   }
   const prev = history.undo(state.project);
   if (!prev) {
+    showToast('没有可撤销的操作', 1600);
     return null;
   }
+  const currentRoute = state.inspectorRoute;
+  const routeStillValid =
+    currentRoute.kind !== 'zoomClip' ||
+    prev.zooms.some((z) => z.id === currentRoute.clipId);
   setState({
     project: prev,
+    selection: sanitizeSelection(prev, state.selection),
+    inspectorRoute: routeStillValid ? currentRoute : { kind: 'overview' },
     ...syncHistoryFlags(),
   });
   return prev;
@@ -286,10 +474,17 @@ export function redoAction(): ProjectSchema | null {
   }
   const next = history.redo(state.project);
   if (!next) {
+    showToast('没有可重做的操作', 1600);
     return null;
   }
+  const currentRoute = state.inspectorRoute;
+  const routeStillValid =
+    currentRoute.kind !== 'zoomClip' ||
+    next.zooms.some((z) => z.id === currentRoute.clipId);
   setState({
     project: next,
+    selection: sanitizeSelection(next, state.selection),
+    inspectorRoute: routeStillValid ? currentRoute : { kind: 'overview' },
     ...syncHistoryFlags(),
   });
   return next;

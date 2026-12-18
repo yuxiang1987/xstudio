@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   addManualZoomClip,
   computeZoomAnchorScrollLeft,
+  resizeZoomClip,
   rippleDeleteClip,
   snapTimelineTime,
   splitClipAt,
@@ -235,5 +236,47 @@ describe('snapTimelineTime and computeZoomAnchorScrollLeft', () => {
     // newPxPerSec=100 => nextScrollLeft = 6*100 - 200 = 400
     expect(computeZoomAnchorScrollLeft(100, 200, 50, 100)).toBe(400);
     expect(computeZoomAnchorScrollLeft(0, 50, 100, 50)).toBe(0);
+  });
+});
+
+describe('resizeZoomClip', () => {
+  const baseZoom = {
+    enterDuration: 0.7,
+    exitDuration: 0.7,
+    scale: 1.6,
+    mode: 'auto' as const,
+    focus: { x: 0.5, y: 0.5 },
+    origin: 'manual' as const,
+    easing: 'spring' as const,
+  };
+
+  test('enforces 0.60s minimum duration and prevents overlap with adjacent zoom clips', () => {
+    const project = makeProject({
+      zooms: [
+        { ...baseZoom, id: 'z1', startTime: 0.5, endTime: 2.0 },
+        { ...baseZoom, id: 'z2', startTime: 3.0, endTime: 5.0 },
+        { ...baseZoom, id: 'z3', startTime: 6.5, endTime: 8.0 },
+      ],
+    });
+
+    // Drag start left into z1 -> clamped to z1.endTime (2.0)
+    const leftClamped = resizeZoomClip(project, 'z2', 'start', 1.2);
+    expect(leftClamped?.zooms[1]).toMatchObject({ startTime: 2.0, endTime: 5.0 });
+
+    // Drag start right past 5.0 - 0.60 -> clamped to 4.40
+    const minStart = resizeZoomClip(project, 'z2', 'start', 4.9);
+    expect(minStart?.zooms[1]).toMatchObject({ startTime: 4.4, endTime: 5.0 });
+
+    // Drag end right into z3 -> clamped to z3.startTime (6.5)
+    const rightClamped = resizeZoomClip(project, 'z2', 'end', 7.5);
+    expect(rightClamped?.zooms[1]).toMatchObject({ startTime: 3.0, endTime: 6.5 });
+
+    // Drag end left past 3.0 + 0.60 -> clamped to 3.60
+    const minEnd = resizeZoomClip(project, 'z2', 'end', 3.1);
+    expect(minEnd?.zooms[1]).toMatchObject({ startTime: 3.0, endTime: 3.6 });
+
+    // Unchanged or missing returns null
+    expect(resizeZoomClip(project, 'z2', 'start', 3.0)).toBeNull();
+    expect(resizeZoomClip(project, 'missing', 'end', 4.0)).toBeNull();
   });
 });

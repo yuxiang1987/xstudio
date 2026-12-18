@@ -4,9 +4,12 @@ export interface RecordDoneCardProps {
   summary: RecordingSummary;
   fps: 30 | 60;
   audioSummary: string;
+  onSaveRaw: () => void;
   onEnterEditor: () => void;
   onBackToRecorder: () => void;
   busy?: boolean;
+  savingRaw?: boolean;
+  errorText?: string | null;
 }
 
 function formatDuration(sec: number): string {
@@ -20,10 +23,14 @@ export function RecordDoneCard({
   summary,
   fps,
   audioSummary,
+  onSaveRaw,
   onEnterEditor,
   onBackToRecorder,
   busy = false,
+  savingRaw = false,
+  errorText = null,
 }: RecordDoneCardProps) {
+  const locked = busy || savingRaw;
   return (
     <section className="recorder-done-card" aria-label="录制完成摘要">
       <div className="recorder-row" data-tauri-drag-region>
@@ -34,7 +41,7 @@ export function RecordDoneCard({
           type="button"
           className="recorder-btn"
           onClick={onBackToRecorder}
-          disabled={busy}
+          disabled={locked}
         >
           返回录制
         </button>
@@ -67,20 +74,22 @@ export function RecordDoneCard({
         </div>
       </div>
 
+      {errorText ? <div className="recorder-error">{errorText}</div> : null}
+
       <div className="recorder-row" style={{ justifyContent: 'flex-end' }}>
         <button
           type="button"
           className="recorder-btn"
-          disabled
-          title="仅保存原片功能将在 P3-T4 开放"
+          onClick={onSaveRaw}
+          disabled={locked}
         >
-          仅保存原片（暂未开放）
+          {savingRaw ? '正在保存...' : '仅保存原片'}
         </button>
         <button
           type="button"
           className="recorder-btn-primary"
           onClick={onEnterEditor}
-          disabled={busy}
+          disabled={locked}
         >
           {busy ? '正在打开...' : '进入编辑器自动运镜'}
         </button>

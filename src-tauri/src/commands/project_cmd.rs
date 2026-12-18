@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::error::{AppError, AppErrorCode};
+use crate::media::export_pipeline::save_raw_recording_to_mp4;
 use crate::project::schema::{PointerTrackFile, ProjectSchema};
 use crate::project::storage;
 
@@ -37,12 +38,19 @@ pub struct SaveProjectResponse {
 }
 
 #[tauri::command]
-pub fn save_raw_recording(
+pub async fn save_raw_recording(
     project_file_path: String,
     target_mp4_path: String,
 ) -> Result<SavedFileResponse, AppError> {
-    let _ = (project_file_path, target_mp4_path);
-    Err(AppError::not_implemented("save_raw_recording"))
+    tauri::async_runtime::spawn_blocking(move || {
+        save_raw_recording_to_mp4(Path::new(&project_file_path), &PathBuf::from(target_mp4_path))
+    })
+    .await
+    .map_err(|err| AppError {
+        code: AppErrorCode::EncoderInitFailed,
+        message: "原片保存任务执行中断".into(),
+        detail: Some(err.to_string()),
+    })?
 }
 
 #[tauri::command]

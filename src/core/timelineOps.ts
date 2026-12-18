@@ -413,6 +413,68 @@ export function removeZoomClip(
   };
 }
 
+export function resizeZoomClip(
+  project: ProjectSchema,
+  zoomId: string,
+  edge: 'start' | 'end',
+  candidateSec: number,
+): ProjectSchema | null {
+  const index = project.zooms.findIndex((z) => z.id === zoomId);
+  if (index === -1) {
+    return null;
+  }
+
+  const totalDuration = new TimelineMap(project.clips).totalDuration;
+  if (totalDuration < MIN_ZOOM_DURATION - TIMELINE_EPSILON) {
+    return null;
+  }
+
+  const target = project.zooms[index];
+  let prevEnd = 0;
+  let nextStart = totalDuration;
+  for (const zoom of project.zooms) {
+    if (zoom.id === zoomId) continue;
+    if (zoom.endTime <= target.startTime + TIMELINE_EPSILON && zoom.endTime > prevEnd) {
+      prevEnd = zoom.endTime;
+    }
+    if (zoom.startTime >= target.endTime - TIMELINE_EPSILON && zoom.startTime < nextStart) {
+      nextStart = zoom.startTime;
+    }
+  }
+
+  let nextStartTime = target.startTime;
+  let nextEndTime = target.endTime;
+
+  if (edge === 'start') {
+    const maxStart = Math.max(prevEnd, Math.min(target.endTime - MIN_ZOOM_DURATION, totalDuration - MIN_ZOOM_DURATION));
+    nextStartTime = roundTime(clamp(candidateSec, prevEnd, maxStart));
+    if (nextEndTime - nextStartTime < MIN_ZOOM_DURATION - TIMELINE_EPSILON) {
+      nextStartTime = roundTime(Math.max(prevEnd, nextEndTime - MIN_ZOOM_DURATION));
+    }
+  } else {
+    const minEnd = Math.min(nextStart, target.startTime + MIN_ZOOM_DURATION);
+    nextEndTime = roundTime(clamp(candidateSec, minEnd, nextStart));
+    if (nextEndTime - nextStartTime < MIN_ZOOM_DURATION - TIMELINE_EPSILON) {
+      nextEndTime = roundTime(Math.min(nextStart, nextStartTime + MIN_ZOOM_DURATION));
+    }
+  }
+
+  if (
+    Math.abs(nextStartTime - target.startTime) <= TIMELINE_EPSILON &&
+    Math.abs(nextEndTime - target.endTime) <= TIMELINE_EPSILON
+  ) {
+    return null;
+  }
+
+  const nextZooms = project.zooms.map((z) =>
+    z.id === zoomId ? { ...z, startTime: nextStartTime, endTime: nextEndTime } : z,
+  );
+  return {
+    ...project,
+    zooms: nextZooms,
+  };
+}
+
 export function snapTimelineTime(
   candidateSec: number,
   anchors: readonly number[],

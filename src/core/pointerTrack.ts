@@ -2,6 +2,7 @@
 // Zero DOM dependencies. Aligns with docs/TDD.md section 7.2 (P1-T3 core scope).
 
 import { BoundedLruCache } from './lruCache';
+import type { TimelineMap, TimelineSegment } from './timelineOps';
 import type {
   CursorConfig,
   CursorKind,
@@ -15,6 +16,7 @@ export const MAXIMUM_SLOW_MOVE_GAP = 0.5;
 export const MAXIMUM_SLOW_MOVE_DISTANCE = 0.03;
 export const POINTER_SAMPLE_RATE_HZ = 240;
 export const CLICK_ANCHOR_HALF_WINDOW = 0.18;
+export const CUT_BRIDGE_HALF_WINDOW = 0.09;
 export const CLICK_RIPPLE_DURATION = 0.42;
 export const SMOOTHNESS_CACHE_CAPACITY = 2;
 export const MAX_CURSOR_TILT_RADIANS = (9 * Math.PI) / 180;
@@ -31,7 +33,13 @@ const PRESS_UP_DURATION_SEC = 0.14;
 const TILT_SHORT_WINDOW_SEC = 0.08;
 const TILT_LONG_WINDOW_SEC = 0.16;
 const TILT_CROSS_GAIN = 0.12;
+const SEGMENT_PRESS_CACHE_CAPACITY = 16;
 const DEFAULT_POINT: NormalizedPoint = { x: 0.5, y: 0.5 };
+
+type PointerEvalConfig = Pick<
+  CursorConfig,
+  'smoothness' | 'style' | 'clickRipple' | 'autoHideIdle'
+>;
 
 export interface SpringParams {
   quantized: number;
@@ -123,6 +131,66 @@ export function deriveSpringParams(smoothness: number): SpringParams {
 export function quinticSmootherStep(u: number): number {
   const t = clamp(u, 0, 1);
   return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+function findFirstEventIndexAtOrAfter(events: readonly PointerEventRecord[], time: number): number {
+  let low = 0;
+  let high = events.length - 1;
+  let answer = events.length;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    if (events[mid].time >= time) {
+      answer = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return answer;
+}
+
+function findSegmentIndexAtOutput(
+  segments: readonly TimelineSegment[],
+  outputTime: number,
+): number {
+  const count = segments.length;
+  if (count === 0) {
+    return -1;
+  }
+  const clamped = clamp(outputTime, segments[0].outputStart, segments[count - 1].outputEnd);
+  let low = 0;
+  let high = count - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const seg = segments[mid];
+    if (clamped < seg.outputStart) {
+      high = mid - 1;
+    } else if (clamped >= seg.outputEnd && mid < count - 1) {
+      low = mid + 1;
+    } else {
+      return mid;
+    }
+  }
+  return count - 1;
+}
+
+function isDiscontinuousCut(prev: TimelineSegment, next: TimelineSegment): boolean {
+  return Math.abs(next.sourceStart - prev.sourceEnd) > TIMESTAMP_EPSILON;
+}
+
+function computeCutBridgeHalfWindow(
+  segments: readonly TimelineSegment[],
+  leftIdx: number,
+  rightIdx: number,
+): number {
+  const prev = segments[leftIdx];
+  const next = segments[rightIdx];
+  const prevHasLeftCut = leftIdx > 0 && isDiscontinuousCut(segments[leftIdx - 1], prev);
+  const nextHasRightCut =
+    rightIdx + 1 < segments.length && isDiscontinuousCut(next, segments[rightIdx + 1]);
+  const prevAvailable = prevHasLeftCut ? prev.duration * 0.5 : prev.duration;
+  const nextAvailable = nextHasRightCut ? next.duration * 0.5 : next.duration;
+  return Math.min(CUT_BRIDGE_HALF_WINDOW, prevAvailable, nextAvailable);
 }
 
 function findLastEventIndexAtOrBefore(events: readonly PointerEventRecord[], time: number): number {
@@ -219,6 +287,9 @@ export class PointerTrackEngine {
   private readonly buttonEvents: PointerEventRecord[];
   private readonly cache = new BoundedLruCache<number, BakedPointerTrack>(
     SMOOTHNESS_CACHE_CAPACITY,
+  );
+  private readonly segmentPressCache = new BoundedLruCache<string, PressMotionSegment[]>(
+    SEGMENT_PRESS_CACHE_CAPACITY,
   );
   private idleSegments: IdleFadeSegment[] | null = null;
   private pressSegments: PressMotionSegment[] | null = null;
@@ -330,7 +401,48 @@ export class PointerTrackEngine {
 
   evaluate(
     time: number,
-    config: Pick<CursorConfig, 'smoothness' | 'style' | 'clickRipple' | 'autoHideIdle'>,
+    config: PointerEvalConfig,
+  ): PointerEvaluation {
+    return this.evaluateCore(time, config);
+  }
+
+  evaluateAtOutput(
+    outputTime: number,
+    timelineMap: TimelineMap,
+    config: PointerEvalConfig,
+  ): PointerEvaluation {
+    const segments = timelineMap.segments;
+    const segIdx = findSegmentIndexAtOutput(segments, outputTime);
+    if (segIdx < 0) {
+      return this.evaluateCore(0, config);
+    }
+
+    const segment = segments[segIdx];
+    const clampedOutput = clamp(outputTime, segment.outputStart, segment.outputEnd);
+    const sourceTime = clamp(
+      segment.sourceStart + (clampedOutput - segment.outputStart),
+      segment.sourceStart,
+      segment.sourceEnd,
+    );
+    return this.evaluateCore(
+      sourceTime,
+      config,
+      segment.sourceStart,
+      segment.sourceEnd,
+      segments,
+      segIdx,
+      clampedOutput,
+    );
+  }
+
+  private evaluateCore(
+    time: number,
+    config: PointerEvalConfig,
+    minSourceTime?: number,
+    maxSourceTime?: number,
+    segments?: readonly TimelineSegment[],
+    segIdx?: number,
+    clampedOutput?: number,
   ): PointerEvaluation {
     const raw = this.sampleRaw(time);
 
@@ -350,9 +462,15 @@ export class PointerTrackEngine {
     }
 
     const baked = this.getOrBakeTrack(config.smoothness);
-    const position = this.sampleBaked(baked, time);
-    const { isPressed, pressScale } = this.evaluatePressMotion(time);
-    const clickPhase = config.clickRipple ? this.evaluateClickPhase(time) : null;
+    const basePosition = this.sampleBaked(baked, time);
+    const position =
+      segments !== undefined && segIdx !== undefined && clampedOutput !== undefined
+        ? this.resolveCutBridgedPosition(baked, segments, segIdx, clampedOutput, basePosition)
+        : basePosition;
+    const { isPressed, pressScale } = this.evaluatePressMotion(time, minSourceTime, maxSourceTime);
+    const clickPhase = config.clickRipple
+      ? this.evaluateClickPhase(time, minSourceTime, maxSourceTime)
+      : null;
     const rotationRadians = this.evaluateRotationRadians(baked, time, position);
     const opacity =
       config.style === 'hidden' ? 0 : config.autoHideIdle ? this.evaluateIdleOpacity(time) : 1;
@@ -368,6 +486,69 @@ export class PointerTrackEngine {
       pressScale,
       clickPhase,
       isPressed,
+    };
+  }
+
+  private resolveCutBridgedPosition(
+    baked: BakedPointerTrack,
+    segments: readonly TimelineSegment[],
+    segIdx: number,
+    clampedOutput: number,
+    basePosition: NormalizedPoint,
+  ): NormalizedPoint {
+    const curr = segments[segIdx];
+    let chosenLeftIdx = -1;
+    let chosenRightIdx = -1;
+    let chosenCutTime = 0;
+    let chosenHalfWindow = 0;
+    let chosenDistance = Infinity;
+
+    if (segIdx > 0) {
+      const prev = segments[segIdx - 1];
+      if (isDiscontinuousCut(prev, curr)) {
+        const cutTime = prev.outputEnd;
+        const halfWindow = computeCutBridgeHalfWindow(segments, segIdx - 1, segIdx);
+        const distance = Math.abs(clampedOutput - cutTime);
+        if (halfWindow > TIMESTAMP_EPSILON && distance <= halfWindow + TIMESTAMP_EPSILON) {
+          chosenLeftIdx = segIdx - 1;
+          chosenRightIdx = segIdx;
+          chosenCutTime = cutTime;
+          chosenHalfWindow = halfWindow;
+          chosenDistance = distance;
+        }
+      }
+    }
+
+    if (segIdx + 1 < segments.length) {
+      const next = segments[segIdx + 1];
+      if (isDiscontinuousCut(curr, next)) {
+        const cutTime = curr.outputEnd;
+        const halfWindow = computeCutBridgeHalfWindow(segments, segIdx, segIdx + 1);
+        const distance = Math.abs(clampedOutput - cutTime);
+        if (
+          halfWindow > TIMESTAMP_EPSILON &&
+          distance <= halfWindow + TIMESTAMP_EPSILON &&
+          distance < chosenDistance
+        ) {
+          chosenLeftIdx = segIdx;
+          chosenRightIdx = segIdx + 1;
+          chosenCutTime = cutTime;
+          chosenHalfWindow = halfWindow;
+        }
+      }
+    }
+
+    if (chosenLeftIdx < 0) {
+      return basePosition;
+    }
+
+    const pPrev = this.sampleBaked(baked, segments[chosenLeftIdx].sourceEnd);
+    const pNext = this.sampleBaked(baked, segments[chosenRightIdx].sourceStart);
+    const u = (clampedOutput - (chosenCutTime - chosenHalfWindow)) / (chosenHalfWindow * 2);
+    const weight = quinticSmootherStep(u);
+    return {
+      x: pPrev.x + (pNext.x - pPrev.x) * weight,
+      y: pPrev.y + (pNext.y - pPrev.y) * weight,
     };
   }
 
@@ -562,20 +743,16 @@ export class PointerTrackEngine {
     return Math.tanh(cross * TILT_CROSS_GAIN) * MAX_CURSOR_TILT_RADIANS;
   }
 
-  private getOrBuildPressSegments(): PressMotionSegment[] {
-    if (this.pressSegments !== null) {
-      return this.pressSegments;
-    }
-    if (this.buttonEvents.length === 0) {
-      this.pressSegments = [];
-      return this.pressSegments;
+  private buildPressSegmentsInRange(startIdx: number, endIdx: number): PressMotionSegment[] {
+    if (startIdx > endIdx || startIdx < 0 || endIdx >= this.buttonEvents.length) {
+      return [];
     }
 
     const segments: PressMotionSegment[] = [];
     let leftDown = false;
     let rightDown = false;
     let anyDown = false;
-    let segStartTime = this.buttonEvents[0].time;
+    let segStartTime = this.buttonEvents[startIdx].time;
     let segStartScale = 1;
     let segTargetScale = 1;
     let segDuration = 0;
@@ -588,7 +765,7 @@ export class PointerTrackEngine {
       return segStartScale + (segTargetScale - segStartScale) * easeOutCubic(progress);
     };
 
-    for (let i = 0; i < this.buttonEvents.length; i += 1) {
+    for (let i = startIdx; i <= endIdx; i += 1) {
       const event = this.buttonEvents[i];
       if (event.kind === 'leftClick') {
         leftDown = true;
@@ -618,12 +795,51 @@ export class PointerTrackEngine {
       }
     }
 
-    this.pressSegments = segments;
     return segments;
   }
 
-  private evaluatePressMotion(time: number): { isPressed: boolean; pressScale: number } {
-    const segments = this.getOrBuildPressSegments();
+  private getOrBuildPressSegments(): PressMotionSegment[] {
+    if (this.pressSegments !== null) {
+      return this.pressSegments;
+    }
+    this.pressSegments = this.buildPressSegmentsInRange(0, this.buttonEvents.length - 1);
+    return this.pressSegments;
+  }
+
+  private getOrBuildSegmentPressSegments(
+    minSourceTime: number,
+    maxSourceTime: number,
+  ): PressMotionSegment[] {
+    if (this.buttonEvents.length === 0) {
+      return [];
+    }
+    const cacheKey = `${minSourceTime}:${maxSourceTime}`;
+    const cached = this.segmentPressCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const startIdx = findFirstEventIndexAtOrAfter(
+      this.buttonEvents,
+      minSourceTime - TIMESTAMP_EPSILON,
+    );
+    const endIdx = findLastEventIndexAtOrBefore(
+      this.buttonEvents,
+      maxSourceTime + TIMESTAMP_EPSILON,
+    );
+    const segments = this.buildPressSegmentsInRange(startIdx, endIdx);
+    this.segmentPressCache.set(cacheKey, segments);
+    return segments;
+  }
+
+  private evaluatePressMotion(
+    time: number,
+    minSourceTime?: number,
+    maxSourceTime?: number,
+  ): { isPressed: boolean; pressScale: number } {
+    const segments =
+      minSourceTime !== undefined && maxSourceTime !== undefined
+        ? this.getOrBuildSegmentPressSegments(minSourceTime, maxSourceTime)
+        : this.getOrBuildPressSegments();
     if (segments.length === 0 || time < segments[0].startTime) {
       return { isPressed: false, pressScale: 1 };
     }
@@ -779,15 +995,24 @@ export class PointerTrackEngine {
     return seg.startOpacity + (seg.targetOpacity - seg.startOpacity) * progress;
   }
 
-  private evaluateClickPhase(time: number): number | null {
+  private evaluateClickPhase(
+    time: number,
+    minSourceTime?: number,
+    maxSourceTime?: number,
+  ): number | null {
     if (this.clicks.length === 0) {
       return null;
     }
-    const idx = findLastEventIndexAtOrBefore(this.clicks, time);
+    const queryTime = maxSourceTime !== undefined ? Math.min(time, maxSourceTime) : time;
+    const idx = findLastEventIndexAtOrBefore(this.clicks, queryTime);
     if (idx < 0) {
       return null;
     }
-    const elapsed = time - this.clicks[idx].time;
+    const click = this.clicks[idx];
+    if (minSourceTime !== undefined && click.time < minSourceTime - TIMESTAMP_EPSILON) {
+      return null;
+    }
+    const elapsed = time - click.time;
     if (elapsed < 0 || elapsed > CLICK_RIPPLE_DURATION) {
       return null;
     }

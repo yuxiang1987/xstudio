@@ -138,10 +138,10 @@ pub fn atomic_write_bytes(target_path: &Path, bytes: &[u8]) -> Result<(), AppErr
 }
 
 fn is_stale_temp_file_name(name: &str) -> bool {
-    name.ends_with(".xsc.tmp") || name.ends_with(".part.mp4")
+    name.ends_with(".xsc.tmp") || name.ends_with(".part.mp4") || name.ends_with(".part.m4a")
 }
 
-/// 清理指定目录顶层遗留的 `*.xsc.tmp` 与 `*.part.mp4` 临时文件，返回删除数量。
+/// 清理指定目录顶层遗留的 `*.xsc.tmp`、`*.part.mp4` 与 `*.part.m4a` 临时文件，返回删除数量。
 pub fn cleanup_stale_temp_files(dir: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;

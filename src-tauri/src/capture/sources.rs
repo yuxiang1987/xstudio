@@ -2,15 +2,16 @@ use std::ffi::c_void;
 use std::mem::size_of;
 
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+    EnumWindows, GetCursorPos, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE,
+    MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
 };
 
 use crate::commands::capture_cmd::{DisplayInfo, PhysicalRect, WindowInfo};
@@ -111,6 +112,42 @@ pub fn find_monitor_handle(monitor_id: &str) -> Option<(isize, PhysicalRect)> {
         .into_iter()
         .find(|entry| entry.info.monitor_id == monitor_id)
         .map(|entry| (entry.handle, entry.info.rc_monitor))
+}
+
+pub fn find_monitor_info(monitor_id: &str) -> Option<(isize, DisplayInfo)> {
+    enumerate_monitor_entries()
+        .into_iter()
+        .find(|entry| entry.info.monitor_id == monitor_id)
+        .map(|entry| (entry.handle, entry.info))
+}
+
+/// 为 `region-selector` 解析单个目标物理显示器：
+/// 优先匹配 `monitor_id`；为 `None` 时选取当前鼠标所在显示器，否则回退主屏或首个显示器。
+pub fn find_monitor_for_selector(monitor_id: Option<&str>) -> Option<DisplayInfo> {
+    let entries = enumerate_monitor_entries();
+    if let Some(id) = monitor_id {
+        if !id.is_empty() {
+            return entries
+                .into_iter()
+                .find(|entry| entry.info.monitor_id == id)
+                .map(|entry| entry.info);
+        }
+    }
+    let mut pt = POINT::default();
+    // SAFETY: pt 为栈上有效 POINT 结构体。
+    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+        if let Some(entry) = entries.iter().find(|entry| {
+            let r = entry.info.rc_monitor;
+            pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+        }) {
+            return Some(entry.info.clone());
+        }
+    }
+    entries
+        .iter()
+        .find(|entry| entry.info.is_primary)
+        .or_else(|| entries.first())
+        .map(|entry| entry.info.clone())
 }
 
 #[allow(dead_code)] // 供 P1-T2 与 P3-T1 复用

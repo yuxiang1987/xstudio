@@ -754,7 +754,7 @@ pub struct AppError {
 1. **框外点击过滤与按停录触发源有条件剔除末尾点击**（依据 `AutoZoomPlanner.swift:16-19` 与 `AutoZoomPlanner.swift:54-56`）：
    - 采集期已在 `cursor_probe.rs` 中直接忽略所有命中 `recorder-island` 物理矩形内部的鼠标点击。
    - 规划器预处理阶段首先过滤排除所有 `event.inBounds === false`（落在被录窗口或自定义区域框之外）的点击事件。
-   - **条件化剔除停止点击**：仅当 `pointerTrackFile.stopTrigger === 'islandButton'`（例如隐身校验降级态点击了系统托盘菜单或末尾 `0.25s` 收尾保护区内残留的非业务停止点击）时，才移除原始序列中时间最晚的一次点击；当 `stopTrigger === 'hotkey'`（用户按 `Ctrl+Alt+R` 停录）、`'targetClosed'` 或 `'lowDiskSpace'` 时，完整保留用户在停录前执行的最后一次真实业务点击。
+   - **条件化剔除停止点击**：仅当 `pointerTrackFile.stopTrigger === 'islandButton'` 且原始序列中时间最晚的一次点击落在录制结束基准时间 `recordingEndTime = Math.max(maxSegmentSourceEnd, lastEventTime)` 前的 `0.3s`（`300 ms`，对齐 `docs/PRD.md:198`）收尾保护区内（`recordingEndTime - event.time <= 0.3`，常量 `STOP_CLICK_TAIL_WINDOW = 0.3`）时，才移除该点击；当 `stopTrigger === 'hotkey'`（用户按 `Ctrl+Alt+R` 停录）、`'targetClosed'` 或 `'lowDiskSpace'` 时，完整保留用户在停录前执行的最后一次真实业务点击。
 
 2. **时间聚类与视口自适应空间聚类**（依据 `AutoZoomPlanner.swift:475-522` 与 `AutoZoomPlanner.swift:550-610`）：
    - 默认规划参数：`zoomScale = 1.60`、`enterDuration = 0.70` 秒、`holdDuration = 0.90` 秒、`exitDuration = 0.70` 秒、`clickGroupGap = 1.40` 秒、`safeInset = 0.12`、`easing = 'spring'`。

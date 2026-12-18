@@ -1,8 +1,8 @@
 {
   "project": "XStudio",
   "version": "1.0.0",
-  "updatedAt": "2026-12-17T20:24:36+08:00",
-  "currentPhaseId": "P1",
+  "updatedAt": "2026-12-18T12:35:28+08:00",
+  "currentPhaseId": "P3",
   "phases": [
     {
       "id": "P0",
@@ -24,13 +24,13 @@
       "category": "core",
       "schedule": "第 1-2 周 (D4 - D10)",
       "durationDays": 7,
-      "status": "in_progress",
+      "status": "accepted",
       "signOffDirectors": [
         "technical-director",
         "frontend-editor-director"
       ],
       "exitGate": "完成真实 30 秒带系统音与麦克风的屏幕录制，暂停恢复后停止，进入编辑器自动生成缩放块，完成切割与波纹删除并导出音画同步无双光标的 1080p H.264 MP4。",
-      "acceptedAt": null
+      "acceptedAt": "2026-12-17T21:02:09+08:00"
     },
     {
       "id": "P2",
@@ -38,12 +38,12 @@
       "category": "core",
       "schedule": "第 3 周初 (D11 - D12)",
       "durationDays": 2,
-      "status": "pending",
+      "status": "accepted",
       "signOffDirectors": [
         "product-design-director"
       ],
       "exitGate": "产品设计总监与主人真机试用三类样片，确认 1.60x 运镜倍率、0.70s 推拉速度与光标弹簧跟随自然无眩晕，锁定默认物理手感参数基线。",
-      "acceptedAt": null
+      "acceptedAt": "2026-12-17T23:38:23+08:00"
     },
     {
       "id": "P3",
@@ -51,13 +51,13 @@
       "category": "core",
       "schedule": "第 3-4 周 (D13 - D20)",
       "durationDays": 8,
-      "status": "pending",
+      "status": "in_progress",
       "signOffDirectors": [
         "product-design-director",
         "technical-director",
         "frontend-editor-director"
       ],
-      "exitGate": "PRD V1.0 范围矩阵内的 6 大必做子模块与 14 项 Windows 快捷键 100% 落地可用，6 项 Non-Goals 排除项零越界混入。",
+      "exitGate": "严重性能缺陷 BUG-001（导出速度慢）已完成提速优化并附优化前后实测导出速度对比；PRD V1.0 范围矩阵内的 6 大必做子模块与 14 项 Windows 快捷键 100% 落地可用，6 项 Non-Goals 排除项零越界混入。",
       "acceptedAt": null
     },
     {
@@ -270,9 +270,9 @@
         "docs/TDD.md:746-786",
         "docs/TDD.md:823-831"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-17T20:35:52+08:00] bun run typecheck (tsc --noEmit, exit 0, 802ms), bun test src/core/autoZoomPlanner.test.ts src/core/pointerTrack.test.ts (exit 0, 14 pass, 0 fail, 96 expect() calls), bun run build (vite build, exit 0, 40 modules, 630ms); frontend-editor-director read-only review passed with 0 blocking issues and 5 non-blocking notes for P3-T2/P4-T2.",
+      "completedAt": "2026-12-17T20:35:52+08:00"
     },
     {
       "id": "P1-T4",
@@ -292,9 +292,9 @@
         "docs/TDD.md:788-807",
         "docs/PRD.md:41-51, 240-264"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-17T21:02:09+08:00；真机联调补充 @ 2026-12-17T21:46:08+08:00] bun run typecheck exit 0; bun test (4 files) 26 passed 0 failed; bun run build exit 0 (1.13s); cargo check exit 0 (2.56s); cargo test --lib 50 passed 0 failed; frontend-editor-director 复核通过（修复 crossOrigin、export_pipeline 非阻塞/finish_flag/done_flag 防死锁、seekVideo 钳制与 AbortSignal 取消）。主人本地 Windows 真机 GUI 联调通过，已成功导出 C:\\Users\\Administrator\\Desktop\\20261217_133901.mp4（4,374,233 字节）；联调期间补齐最小事件权限 core:event:allow-listen/unlisten、前端 convertFileSrc 资产 URL 转换、打开对话框错误提示、切割工具切换提示，以及悬浮录制岛关闭按钮与核心窗口关闭退出逻辑（core:window:allow-close）。导出性能优化按计划归属 P4-T1。",
+      "completedAt": "2026-12-17T21:02:09+08:00"
     },
     {
       "id": "P2-T1",
@@ -310,9 +310,9 @@
       "specRefs": [
         "docs/PROJECT-ROADMAP.md:94-103"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[qa-release-director 验收通过 @ 2026-12-17T22:46:28+08:00] bun run typecheck exit 0; bun run build exit 0 (841ms, dist/index.html 0.40kB, css 18.02kB, js 298.96kB); bun run tauri build --no-bundle exit 0 (2m34s, bundle.active=false 保持不变); src-tauri/target/release/xstudio.exe 精确体积 21,815,296 字节 (20.8 MB); 已整理未追踪交付目录 src-tauri/target/demo-p2/ (含 xstudio.exe 与 README-DEMO.md，依赖同目录或 PATH 中的 ffmpeg 9.0.2); 独立启动冒烟 (PORT_1420_LISTEN=False) PID 29036 WaitForInputIdle=True，recorder-island 480x360 可见且 WDA_EXCLUDEFROMCAPTURE=0x00000011，WM_CLOSE 优雅退出 exit 0，stdout/stderr=0，无残留 xstudio/ffmpeg 进程。三类真机样片均通过 ffprobe 与 pointer.json 核验 (位于 C:\\Users\\Administrator\\Videos\\XStudio Projects\\): (1) 样片A 20261217_140812.xstudio: raw_screen.mp4 3840x2160 60fps h264 yuv420p 41.333333s (36,050,759B), pointer.json 2105事件 (move 2094/leftClick 5/leftUp 6), zooms=3, mic 41.361229s/sys 41.338292s, 导出 样片A.mp4 1080p60 41.350000s (3,974,691B); (2) 样片B 20261217_142221.xstudio: raw_screen.mp4 3840x2160 60fps h264 yuv420p 40.250000s (105,186,045B), pointer.json 3326事件 (move 3310/leftClick 7/leftUp 7/rightClick 1/rightUp 1), zooms=4, mic 40.280188s/sys 40.259979s, 导出 样片B.mp4 1080p60 40.266667s (15,437,006B); (3) 样片C 20261217_143435.xstudio: raw_screen.mp4 3840x2160 60fps h264 yuv420p 24.750000s (19,529,603B), pointer.json 2015事件 (move 1997/leftClick 9/leftUp 9), zooms=3, mic 24.779146s/sys 24.759542s, 导出 样片C.mp4 1080p60 24.766667s (2,922,120B)。原始 WAV 与 raw_screen.mp4 时长偏差最大 +30.188ms (约 30.2ms 以内)。非阻塞观察项: 导出 MP4 暂仅含视频流 (export_pipeline.rs:62-96 未接入音频混音，归属 P3-T4)；xstudio.exe 20.8 MB 需在 P7-T2 重点裁剪 (Cargo.toml Release 选项已全开)；样片A 存在 leftUp 多 1 次待 P2-T2/P6 关注。",
+      "completedAt": "2026-12-17T22:46:28+08:00"
     },
     {
       "id": "P2-T2",
@@ -329,9 +329,9 @@
         "docs/PRD.md:146, 197-201",
         "docs/UI-DESIGN-SPEC.md:505-540"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-17T23:15:44+08:00] 已产出 docs/P2-DEMO-REVIEW.md。只读核验 src-tauri/target/demo-p2/xstudio.exe (21,815,296B)、XStudio Projects 三类样片工程及桌面导出 MP4 (样片A 3,974,691B / 样片B 15,437,006B / 样片C 2,922,120B)；使用 cua-driver 0.73.7 后台无抢焦点走通待机->倒计时->录制->暂停->继续->停止->完成卡->进入编辑器(约6263ms)->优雅退出无残留，实测证实 WDA_EXCLUDEFROMCAPTURE 隐身穿透生效，并由只读视觉 QA 子代理审阅 6 张窗口截图与 7 张 MP4 关键抽帧。定位样片A孤立 leftUp (#441, t=3.3227s, 0.3083/0.7935) 属跨暂停/过滤边界半边事件且无视觉副作用。主人真机反馈(2026-12-17)：悬浮岛 5/5、完成卡与切换 5/5、自动运镜节奏全部保持默认(未单独填报数字评分)、光标平滑 5/5、额外问题均按建议执行。P2-T3 冻结 autoZoomPlanner.ts 与 pointerTrack.ts 全部默认物理常量，纳入 2 项前端修复(autoZoomPlanner.ts:148-150 尾段 0.3s 保护区守卫；autoZoomPlanner.ts:304 默认 mode 由 fixed 改为 auto)；跨模块项延后至 P3/P6。git status --short、git diff --stat 与 ledger.mjs brief 均 exit 0，未修改源码与原始样片，未提前 accept-phase P2。",
+      "completedAt": "2026-12-17T23:15:44+08:00"
     },
     {
       "id": "P2-T3",
@@ -347,9 +347,30 @@
       "specRefs": [
         "docs/TDD.md:759-782"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-17T23:38:23+08:00] 已冻结 src/core/autoZoomPlanner.ts 与 src/core/pointerTrack.ts 全部默认物理手感常量并落地两项修复（新增 STOP_CLICK_TAIL_WINDOW=0.3 与 TIMESTAMP_EPSILON=1e-9，基于 recordingEndTime=Math.max(maxSegmentSourceEnd, lastEventTime) 收窄 islandButton 末尾点击剔除守卫；自动缩放块默认 mode 改为 auto 并保留 focus 锚点），同步修订 docs/TDD.md:757，更新 src/core/autoZoomPlanner.test.ts 与 src/core/pointerTrack.test.ts。实测全部退出码 0：bun run typecheck (PASS)、bun test src/core/autoZoomPlanner.test.ts src/core/pointerTrack.test.ts (16 pass, 0 fail, 120 expect)、bun test (28 pass, 0 fail, 174 expect)、bun run build (PASS, 53 modules, 762ms)。product-design-director 独立只读审查并复跑 typecheck/test/build，结论：评审通过。",
+      "completedAt": "2026-12-17T23:38:23+08:00"
+    },
+    {
+      "id": "P3-T0",
+      "phaseId": "P3",
+      "bugId": "BUG-001",
+      "severity": "critical",
+      "title": "[严重Bug] 优化离线导出速度（消除逐帧 video seek 与串行单帧推送瓶颈）",
+      "summary": "记录并修复 BUG-001（导出速度过慢严重影响开发与测试验证）。针对当前 4 项瓶颈：ExportModal.tsx 逐帧 await seekVideo 解码 4K 源片、主线程 Canvas 2D 绘制与同步 getImageData 读回（单帧 8.29MB RGBA）、无并发背压的串行单帧 HTTP POST 及无硬编环境走 libx264 软编。提前落地 Rust FFmpeg 按片段流式顺序解码源帧供给（取代逐帧 seek）、OffscreenCanvas Worker 化或流水线化传输、并发帧背压与编码 preset 核查，交付优化前后同一样片（1080p60）导出耗时与 fps 实测对比。",
+      "assignee": "canvas-motion-engineer",
+      "reviewer": "technical-director",
+      "dependsOn": [
+        "P2-T3"
+      ],
+      "criticalPath": true,
+      "specRefs": [
+        "docs/TDD.md:832-867",
+        "docs/P2-DEMO-REVIEW.md:163"
+      ],
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-18T10:53:09+08:00] 修复 BUG-001 离线导出瓶颈：1) export_pipeline.rs 落地按 TimelineClip 分段的 FFmpeg 流式软解（4K 等比缩至 1080p，因实测 -hwaccel auto 读回 RGBA 8.394s 慢于软解 2.389s 而采用软解；移除 -t 仅由 -frames:v 精确控帧，统一经 spawn_media_command 启动并在互斥锁内检查 cancel_flag/finish_flag），多线程 127.0.0.1 HTTP 服务（GET /source-stream 一次性拉流 + POST /frame X-Auth-Token/重排窗口校验 + crossbeam-channel 4 槽缓冲池 + MAX_IN_FLIGHT=2），finish_session/cancel_session 先终止子进程并 shutdown 全部活跃连接再 join 线程；2) 新增 src/renderer/exportWorker.ts 复用 renderCompositeFrame 单一渲染真源与 OffscreenCanvas，ExportModal.tsx 移除逐帧 seekVideo 并保留 returnToRecorder/onComplete/export://progress；3) compositeRenderer.ts 增加单槽 willReadFrequently OffscreenCanvas 圆角阴影缓存（with_shadow_38 由 40.43ms/帧降至 33.92ms/帧）；4) 经实测 libx264 -preset medium 4.999s (297.07 fps) 与 faster 4.967s/veryfast 4.791s 差距不足 5%，保持 hw_probe.rs:82 与 docs/TDD.md:893 不变。验证全通过：bun run typecheck exit 0; bun test exit 0 (28 pass, 0 fail); bun run build exit 0 (714ms, exportWorker-*.js 16.67 kB); cargo check exit 0 (1.89s); cargo test --lib exit 0 (56 passed, 0 failed, 3.00s); bun run tauri build --no-bundle exit 0 (1m44s, xstudio.exe 21888512B, bundle.active=false)。样片C (20261217_143435.xstudio, 1080p60, libx264 medium, Edge headless + 同口径单线程 JS Bun 底座) 对比：优化前前 120 帧 29.699s (4.04 FPS)；优化后同口径前 120 帧 12.071s (9.94 FPS) / 全片 run 首 120 帧 9.84s (12.20 FPS)，全片 1486 帧 99.508s (14.93 FPS, 稳态 15-16 FPS, 较优化前提速 3.70x)；ffprobe 校验 h264 1920x1080 yuv420p 60/1 fps nb_frames=1486 duration=24.766667s (2,087,800B)，残留 ffmpeg=0、.part.mp4=0。technical-director 初审指出 finish_session 空闲连接阻塞项并修复后复审结论：评审通过。",
+      "completedAt": "2026-12-18T10:53:09+08:00"
     },
     {
       "id": "P3-T1",
@@ -367,9 +388,9 @@
         "docs/UI-DESIGN-SPEC.md:542-559",
         "docs/PRD.md:135, 184-185"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-18T11:19:20+08:00] cargo check (exit 0, 0 warnings); cargo test --lib (exit 0, 63 passed, 0 failed); bun run typecheck (exit 0); bun test (exit 0, 28 passed, 0 failed); bun run build (exit 0). technical-director 复审通过（已修复 B1 切编辑器/停录隐藏遮罩、B2 热键初始化 bounded(0) 防死锁、B3 非整数 DPI 贴边校验顺序及 NB1-NB3）。管理员窗口 UIPI、热键冲突弹窗与肉眼视觉帧待本地真机核验。",
+      "completedAt": "2026-12-18T11:19:20+08:00"
     },
     {
       "id": "P3-T2",
@@ -386,9 +407,9 @@
         "docs/TDD.md:783-785, 817, 823-831",
         "docs/PRD.md:176-182, 205-220"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-18T12:35:28+08:00] bun run typecheck PASS (tsc --noEmit); bun test PASS (36 passed, 0 failed across 6 files, including pointerTrack/canvasLayout/compositeRenderer tests); bun run build PASS (built in 773ms; director re-verified in 758ms). frontend-editor-director read-only review: PASS (0 blockers, 4 non-blocking notes).",
+      "completedAt": "2026-12-18T12:35:28+08:00"
     },
     {
       "id": "P3-T3",
@@ -417,7 +438,7 @@
       "assignee": "audio-media-engineer",
       "reviewer": "technical-director",
       "dependsOn": [
-        "P2-T3"
+        "P3-T0"
       ],
       "criticalPath": true,
       "specRefs": [
@@ -432,7 +453,7 @@
       "id": "P4-T1",
       "phaseId": "P4",
       "title": "升级离线导出为专用 exportWorker.ts + 流式源帧供给 + 127.0.0.1 一次性令牌回环二进制流",
-      "summary": "将 OffscreenCanvas 离线合成移入 Web Worker，接通 Rust FFmpeg 按片段流式解码源帧（及 try/finally videoFrame.close()）与 maxInFlight=2 回环二进制流，确保 4K 60FPS 导出 UI 不卡顿且内存峰值 <= 150MB。",
+      "summary": "在 P3-T0 已落地的流式解码与导出加速管线基础上，结合 P3-T2 完整美化层与 P3-T4 2K/4K/HEVC/音频混音，完成 exportWorker.ts（含 try/finally videoFrame.close()）与 maxInFlight=2 回环二进制流终版加固，验证 4K 60FPS 导出 UI 零卡顿、内存峰值 <= 150MB 且中途取消 <= 1000ms 清理完毕。",
       "assignee": "canvas-motion-engineer",
       "reviewer": "technical-director",
       "dependsOn": [
@@ -548,7 +569,7 @@
       "id": "P5-T3",
       "phaseId": "P5",
       "title": "在主屏与负坐标副屏组合 100%/125%/150%/200% 异构 DPI 环境下联调校准选区与光标精度",
-      "summary": "覆盖左/上负物理坐标副屏与四档系统缩放组合，实测检验单屏绑定框选裁剪边缘与归一化光标热点还原零偏移。",
+      "summary": "覆盖左/上负物理坐标副屏与四档系统缩放组合，实测检验单屏绑定框选裁剪边缘与归一化光标热点还原零偏移；顺带补齐显示器下拉框编号/分辨率/方位文案，以及全屏与窗口切换时复用 region-selector 的穿透式 CaptureViewfinder 高亮预览（对齐 docs/PRD.md:133-134 与 docs/UI-DESIGN-SPEC.md:546-549）。",
       "assignee": "windows-capture-engineer",
       "reviewer": "technical-director",
       "dependsOn": [

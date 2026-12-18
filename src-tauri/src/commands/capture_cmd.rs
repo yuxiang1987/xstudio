@@ -9,12 +9,18 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::{AudioCaptureConfig, AudioCaptureHandle, MicPreviewManager};
-use crate::capture::sources;
-use crate::capture::wgc_session::{CapturedFrame, WgcSessionEvent, WgcSessionHandle, WgcTarget};
-use crate::capture::window_affinity::RECORDER_ISLAND_LABEL;
+use crate::capture::sources::{self, MIN_CAPTURE_HEIGHT, MIN_CAPTURE_WIDTH};
+use crate::capture::wgc_session::{
+    CapturedFrame, CropRect, WgcSessionEvent, WgcSessionHandle, WgcTarget,
+};
+use crate::capture::window_affinity::{
+    apply_cursor_passthrough, apply_window_stealth, StealthState, RECORDER_ISLAND_LABEL,
+    REGION_SELECTOR_LABEL,
+};
 use crate::clock::{RecorderPhase, RecordingClock};
 use crate::commands::error::{AppError, AppErrorCode};
 use crate::input::cursor_probe::CursorProbeHandle;
+use crate::input::hotkeys::HotkeyRegistryState;
 use crate::input::mouse_hook::MouseHookHandle;
 use crate::media::hw_probe::EncoderProbeCache;
 use crate::media::realtime_encoder::{RealtimeEncoderConfig, RealtimeEncoderHandle};
@@ -121,9 +127,27 @@ pub struct RecordingSummary {
     pub stop_reason: StopTrigger,
 }
 
+const EDITOR_MAIN_LABEL: &str = "editor-main";
 const EVENT_STATE_CHANGED: &str = "recorder://state-changed";
 const EVENT_LIVE_MARKER_ADDED: &str = "recorder://live-marker-added";
 const EVENT_TARGET_WINDOW_ALERT: &str = "recorder://target-window-alert";
+const EVENT_EDITOR_OPEN_PROJECT: &str = "editor://open-project";
+const EVENT_REGION_MONITOR_BOUND: &str = "region-selector://monitor-bound";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RegionMonitorBoundPayload {
+    monitor_id: String,
+    dpi_scale: f64,
+    passthrough: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorOpenProjectPayload {
+    project_file_path: String,
+    auto_plan_zoom: bool,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,7 +336,8 @@ impl RecordingManager {
             return Ok(PhaseTwoOutcome::Stale);
         }
 
-        let (target, source_rect, window_title) = match resolve_capture_source(&options.source) {
+        let (target, source_rect, window_title) = match resolve_capture_source(app, &options.source)
+        {
             Ok(resolved) => resolved,
             Err(err) => {
                 if expected_countdown_gen.is_some() {
@@ -470,7 +495,7 @@ impl RecordingManager {
         Ok(PhaseTwoOutcome::Started)
     }
 
-    fn finish_recording(
+    pub(crate) fn finish_recording(
         &self,
         app: &AppHandle,
         stop_reason: StopTrigger,
@@ -572,6 +597,14 @@ impl RecordingManager {
             stop_reason,
         };
 
+        if let Some(selector) = app.get_webview_window(REGION_SELECTOR_LABEL) {
+            let _ = apply_cursor_passthrough(&selector, false);
+            let _ = selector.hide();
+        }
+        if let Some(hotkeys) = app.try_state::<HotkeyRegistryState>() {
+            hotkeys.set_showing_done_card(!summary.project_file_path.is_empty());
+        }
+
         emit_state_changed(
             app,
             RecorderPhase::Idle,
@@ -581,9 +614,174 @@ impl RecordingManager {
         );
         Ok(summary)
     }
+
+    pub(crate) fn add_live_marker_internal(
+        &self,
+        app: &AppHandle,
+        label: Option<String>,
+    ) -> Result<Marker, AppError> {
+        let time = self
+            .inner
+            .clock
+            .sample_pts_sec(Instant::now())
+            .ok_or_else(|| AppError {
+                code: AppErrorCode::InvalidStateTransition,
+                message: "仅允许在录制态且已捕获首帧后添加实时标记".into(),
+                detail: None,
+            })?;
+
+        let (marker, total_count) = {
+            let mut guard = self.inner.state.lock();
+            let session = guard.active.as_mut().ok_or_else(|| AppError {
+                code: AppErrorCode::InvalidStateTransition,
+                message: "当前不存在活跃的录制会话".into(),
+                detail: None,
+            })?;
+            let seq = session.next_marker_seq;
+            session.next_marker_seq += 1;
+            let marker_label = label
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("标记 {seq}"));
+            let marker = Marker {
+                id: format!("marker-{seq}"),
+                time,
+                label: marker_label,
+            };
+            session.markers.push(marker.clone());
+            (marker, session.markers.len())
+        };
+
+        let _ = app.emit(
+            EVENT_LIVE_MARKER_ADDED,
+            RecorderLiveMarkerAddedPayload {
+                marker: marker.clone(),
+                total_count,
+            },
+        );
+        Ok(marker)
+    }
+}
+
+fn invalid_region_bounds(message: impl Into<String>, detail: Option<String>) -> AppError {
+    AppError {
+        code: AppErrorCode::InvalidRegionBounds,
+        message: message.into(),
+        detail,
+    }
+}
+
+/// 将单显示器 `region-selector` 窗口内局部无符号逻辑坐标换算为物理裁剪矩形（160x120 下限 + 偶数向下对齐 + 越界校验），
+/// 并返回供 `CursorProbeHandle` 使用的全局物理屏幕矩形。
+pub fn compute_region_crop(
+    mon_rect: PhysicalRect,
+    dpi_scale: f64,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(CropRect, PhysicalRect), AppError> {
+    if !dpi_scale.is_finite() || dpi_scale <= 0.0 {
+        return Err(invalid_region_bounds(
+            "显示器 DPI 缩放系数无效",
+            Some(format!("dpi_scale={dpi_scale}")),
+        ));
+    }
+    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
+        return Err(invalid_region_bounds("框选区域坐标包含非法数值", None));
+    }
+    if x < 0.0 || y < 0.0 || width <= 0.0 || height <= 0.0 {
+        return Err(invalid_region_bounds(
+            "框选区域坐标必须为非负且宽高必须大于 0",
+            Some(format!("x={x}, y={y}, width={width}, height={height}")),
+        ));
+    }
+
+    let mon_w = mon_rect.right.saturating_sub(mon_rect.left).max(0) as u32;
+    let mon_h = mon_rect.bottom.saturating_sub(mon_rect.top).max(0) as u32;
+
+    let raw_x = (x * dpi_scale).round();
+    let raw_y = (y * dpi_scale).round();
+    let raw_w = (width * dpi_scale).round();
+    let raw_h = (height * dpi_scale).round();
+
+    if raw_x > u32::MAX as f64
+        || raw_y > u32::MAX as f64
+        || raw_w > u32::MAX as f64
+        || raw_h > u32::MAX as f64
+    {
+        return Err(invalid_region_bounds(
+            "框选区域坐标超出有效范围",
+            Some(format!("raw=({raw_x},{raw_y},{raw_w},{raw_h})")),
+        ));
+    }
+
+    let crop_x = raw_x as u32;
+    let crop_y = raw_y as u32;
+    let crop_w = raw_w as u32;
+    let crop_h = raw_h as u32;
+
+    if crop_w < MIN_CAPTURE_WIDTH || crop_h < MIN_CAPTURE_HEIGHT {
+        return Err(invalid_region_bounds(
+            format!("框选区域物理尺寸不得小于 {MIN_CAPTURE_WIDTH}×{MIN_CAPTURE_HEIGHT}"),
+            Some(format!("crop={crop_w}x{crop_h}")),
+        ));
+    }
+
+    let aligned_w = (crop_w & !1).max(MIN_CAPTURE_WIDTH);
+    let aligned_h = (crop_h & !1).max(MIN_CAPTURE_HEIGHT);
+
+    if crop_x.checked_add(aligned_w).is_none_or(|r| r > mon_w)
+        || crop_y.checked_add(aligned_h).is_none_or(|b| b > mon_h)
+    {
+        return Err(invalid_region_bounds(
+            "框选区域超出目标显示器物理边界",
+            Some(format!(
+                "crop=({crop_x},{crop_y},{aligned_w}x{aligned_h}), mon=({mon_w}x{mon_h})"
+            )),
+        ));
+    }
+
+    let crop = CropRect {
+        x: crop_x,
+        y: crop_y,
+        width: aligned_w,
+        height: aligned_h,
+    };
+    let source_rect = PhysicalRect {
+        left: mon_rect.left.saturating_add(crop_x as i32),
+        top: mon_rect.top.saturating_add(crop_y as i32),
+        right: mon_rect
+            .left
+            .saturating_add(crop_x.saturating_add(aligned_w) as i32),
+        bottom: mon_rect
+            .top
+            .saturating_add(crop_y.saturating_add(aligned_h) as i32),
+    };
+    Ok((crop, source_rect))
+}
+
+fn selector_dpi_scale(app: &AppHandle, fallback: f64) -> f64 {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+
+    let Some(window) = app.get_webview_window(REGION_SELECTOR_LABEL) else {
+        return fallback;
+    };
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return fallback;
+    };
+    // SAFETY: raw_hwnd 来自 Tauri 已创建的有效顶层窗口句柄。
+    let dpi = unsafe { GetDpiForWindow(HWND(raw_hwnd.0)) };
+    if dpi > 0 {
+        dpi as f64 / 96.0
+    } else {
+        fallback
+    }
 }
 
 fn resolve_capture_source(
+    app: &AppHandle,
     source: &CaptureSource,
 ) -> Result<(WgcTarget, PhysicalRect, Option<String>), AppError> {
     match source {
@@ -613,7 +811,24 @@ fn resolve_capture_source(
             let title = sources::get_window_title(*hwnd).unwrap_or_else(|| "目标窗口".into());
             Ok((WgcTarget::Window(*hwnd), rect, Some(title)))
         }
-        CaptureSource::Region { .. } => Err(AppError::not_implemented("start_recording(region)")),
+        CaptureSource::Region {
+            monitor_id,
+            x,
+            y,
+            width,
+            height,
+        } => {
+            let (handle, display) =
+                sources::find_monitor_info(monitor_id).ok_or_else(|| AppError {
+                    code: AppErrorCode::CaptureSourceNotFound,
+                    message: format!("未找到目标显示器: {monitor_id}"),
+                    detail: None,
+                })?;
+            let dpi_scale = selector_dpi_scale(app, display.dpi_scale);
+            let (crop, source_rect) =
+                compute_region_crop(display.rc_monitor, dpi_scale, *x, *y, *width, *height)?;
+            Ok((WgcTarget::MonitorRegion { handle, crop }, source_rect, None))
+        }
     }
 }
 
@@ -681,28 +896,158 @@ pub fn list_capture_sources() -> Result<CaptureSourcesResponse, AppError> {
 }
 
 #[tauri::command]
-pub fn get_hotkey_status() -> Result<HotkeyStatus, AppError> {
-    Err(AppError::not_implemented("get_hotkey_status"))
+pub fn get_hotkey_status(state: State<'_, HotkeyRegistryState>) -> Result<HotkeyStatus, AppError> {
+    Ok(state.status())
 }
 
 #[tauri::command]
 pub fn set_region_selector_state(
+    app: AppHandle,
+    stealth: State<'_, StealthState>,
     visible: bool,
     monitor_id: Option<String>,
     passthrough: bool,
 ) -> Result<(), AppError> {
-    let _ = (visible, monitor_id, passthrough);
-    Err(AppError::not_implemented("set_region_selector_state"))
+    let window = app
+        .get_webview_window(REGION_SELECTOR_LABEL)
+        .ok_or_else(|| AppError {
+            code: AppErrorCode::InvalidStateTransition,
+            message: "未找到区域框选覆盖窗口".into(),
+            detail: Some(REGION_SELECTOR_LABEL.into()),
+        })?;
+
+    if !visible {
+        let _ = apply_cursor_passthrough(&window, false);
+        let _ = window.hide();
+        return Ok(());
+    }
+
+    let display =
+        sources::find_monitor_for_selector(monitor_id.as_deref()).ok_or_else(|| AppError {
+            code: AppErrorCode::CaptureSourceNotFound,
+            message: "未找到可用的目标物理显示器".into(),
+            detail: monitor_id,
+        })?;
+
+    let width = display
+        .rc_monitor
+        .right
+        .saturating_sub(display.rc_monitor.left)
+        .max(1) as u32;
+    let height = display
+        .rc_monitor
+        .bottom
+        .saturating_sub(display.rc_monitor.top)
+        .max(1) as u32;
+
+    let _ = window.set_position(tauri::PhysicalPosition::new(
+        display.rc_monitor.left,
+        display.rc_monitor.top,
+    ));
+    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+
+    let verified = if stealth.region_selector_verified {
+        apply_window_stealth(&window)
+    } else {
+        eprintln!("[stealth] region-selector startup verification was false; re-checking before show.");
+        apply_window_stealth(&window)
+    };
+    if !verified {
+        let _ = apply_cursor_passthrough(&window, false);
+        let _ = window.hide();
+        return Err(AppError {
+            code: AppErrorCode::InvalidStateTransition,
+            message: "区域框选窗口未通过防录制隐身校验".into(),
+            detail: None,
+        });
+    }
+
+    let _ = window.show();
+    apply_cursor_passthrough(&window, passthrough).map_err(|err| AppError {
+        code: AppErrorCode::InvalidStateTransition,
+        message: "切换区域框选窗口鼠标穿透状态失败".into(),
+        detail: Some(err.to_string()),
+    })?;
+
+    // 保持悬浮录制岛位于区域框选覆盖层之上，确保开录/停止按钮始终可点击。
+    if let Some(island) = app.get_webview_window(RECORDER_ISLAND_LABEL) {
+        if island.is_visible().unwrap_or(false) {
+            let _ = island.set_focus();
+        }
+    }
+
+    let dpi_scale = selector_dpi_scale(&app, display.dpi_scale);
+    let _ = app.emit_to(
+        REGION_SELECTOR_LABEL,
+        EVENT_REGION_MONITOR_BOUND,
+        RegionMonitorBoundPayload {
+            monitor_id: display.monitor_id,
+            dpi_scale,
+            passthrough,
+        },
+    );
+    Ok(())
 }
 
 #[tauri::command]
 pub fn switch_app_window(
+    app: AppHandle,
     target: AppWindowTarget,
     project_file_path: Option<String>,
     auto_plan_zoom: Option<bool>,
 ) -> Result<(), AppError> {
-    let _ = (target, project_file_path, auto_plan_zoom);
-    Err(AppError::not_implemented("switch_app_window"))
+    if let Some(hotkeys) = app.try_state::<HotkeyRegistryState>() {
+        hotkeys.set_showing_done_card(false);
+    }
+    match target {
+        AppWindowTarget::Editor => {
+            if let Some(selector) = app.get_webview_window(REGION_SELECTOR_LABEL) {
+                let _ = apply_cursor_passthrough(&selector, false);
+                let _ = selector.hide();
+            }
+            if let Some(recorder) = app.get_webview_window(RECORDER_ISLAND_LABEL) {
+                let _ = recorder.hide();
+            }
+            let editor = app.get_webview_window(EDITOR_MAIN_LABEL).ok_or_else(|| AppError {
+                code: AppErrorCode::InvalidStateTransition,
+                message: "未找到编辑器主窗口".into(),
+                detail: Some(EDITOR_MAIN_LABEL.into()),
+            })?;
+            let _ = editor.show();
+            let _ = editor.set_focus();
+            if let Some(path) = project_file_path {
+                let _ = app.emit_to(
+                    EDITOR_MAIN_LABEL,
+                    EVENT_EDITOR_OPEN_PROJECT,
+                    EditorOpenProjectPayload {
+                        project_file_path: path,
+                        auto_plan_zoom: auto_plan_zoom.unwrap_or(false),
+                    },
+                );
+            }
+            Ok(())
+        }
+        AppWindowTarget::Recorder => {
+            if let Some(editor) = app.get_webview_window(EDITOR_MAIN_LABEL) {
+                let _ = editor.hide();
+            }
+            let recorder = app
+                .get_webview_window(RECORDER_ISLAND_LABEL)
+                .ok_or_else(|| AppError {
+                    code: AppErrorCode::InvalidStateTransition,
+                    message: "未找到悬浮录制岛窗口".into(),
+                    detail: Some(RECORDER_ISLAND_LABEL.into()),
+                })?;
+            if apply_window_stealth(&recorder) {
+                let _ = recorder.show();
+                let _ = recorder.set_focus();
+            } else {
+                let _ = recorder.hide();
+                eprintln!("[stealth] WDA_EXCLUDEFROMCAPTURE verification failed before showing recorder-island; keeping window hidden.");
+            }
+            Ok(())
+        }
+    }
 }
 
 #[tauri::command]
@@ -711,13 +1056,13 @@ pub fn start_recording(
     state: State<'_, RecordingManager>,
     request: StartRecordingRequest,
 ) -> Result<StartRecordingResponse, AppError> {
-    if matches!(request.source, CaptureSource::Region { .. }) {
-        return Err(AppError::not_implemented("start_recording(region)"));
+    if let Some(hotkeys) = app.try_state::<HotkeyRegistryState>() {
+        hotkeys.set_showing_done_card(false);
     }
 
     if request.countdown_sec > 0 {
         // 预先校验目标源有效性，但不启动 WGC、不挂载钩子、不创建任何磁盘目录
-        let _ = resolve_capture_source(&request.source)?;
+        let _ = resolve_capture_source(&app, &request.source)?;
 
         let (session_id, generation, cancel) = {
             let mut guard = state.inner.state.lock();
@@ -843,46 +1188,7 @@ pub fn add_live_marker(
     state: State<'_, RecordingManager>,
     label: Option<String>,
 ) -> Result<Marker, AppError> {
-    let time = state
-        .inner
-        .clock
-        .sample_pts_sec(Instant::now())
-        .ok_or_else(|| AppError {
-            code: AppErrorCode::InvalidStateTransition,
-            message: "仅允许在录制态且已捕获首帧后添加实时标记".into(),
-            detail: None,
-        })?;
-
-    let (marker, total_count) = {
-        let mut guard = state.inner.state.lock();
-        let session = guard.active.as_mut().ok_or_else(|| AppError {
-            code: AppErrorCode::InvalidStateTransition,
-            message: "当前不存在活跃的录制会话".into(),
-            detail: None,
-        })?;
-        let seq = session.next_marker_seq;
-        session.next_marker_seq += 1;
-        let marker_label = label
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("标记 {seq}"));
-        let marker = Marker {
-            id: format!("marker-{seq}"),
-            time,
-            label: marker_label,
-        };
-        session.markers.push(marker.clone());
-        (marker, session.markers.len())
-    };
-
-    let _ = app.emit(
-        EVENT_LIVE_MARKER_ADDED,
-        RecorderLiveMarkerAddedPayload {
-            marker: marker.clone(),
-            total_count,
-        },
-    );
-    Ok(marker)
+    state.add_live_marker_internal(&app, label)
 }
 
 #[tauri::command]
@@ -1013,5 +1319,84 @@ mod tests {
             );
             assert!(guard.countdown.is_none());
         }
+    }
+
+    #[test]
+    fn compute_region_crop_scales_dpi_aligns_even_and_rejects_invalid() {
+        let mon = PhysicalRect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        // 150% DPI: (100, 50, 201, 101) -> (150, 75, 302, 152)
+        let (crop, src_rect) = compute_region_crop(mon, 1.5, 100.0, 50.0, 201.0, 101.0).unwrap();
+        assert_eq!(
+            crop,
+            CropRect {
+                x: 150,
+                y: 75,
+                width: 302,
+                height: 152
+            }
+        );
+        assert_eq!(
+            src_rect,
+            PhysicalRect {
+                left: -1770,
+                top: 75,
+                right: -1468,
+                bottom: 227
+            }
+        );
+
+        // 100% DPI 奇数尺寸向下对齐到偶数
+        let (odd_crop, _) = compute_region_crop(mon, 1.0, 10.0, 10.0, 161.0, 121.0).unwrap();
+        assert_eq!((odd_crop.width, odd_crop.height), (160, 120));
+
+        // 非整数 DPI 贴边：2560x1440 @ 150%，逻辑宽 1707 * 1.5 = 2560.5 -> round 2561 -> 偶数对齐 2560 合法
+        let mon_qhd = PhysicalRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let (qhd_crop, _) = compute_region_crop(mon_qhd, 1.5, 0.0, 0.0, 1707.0, 960.0).unwrap();
+        assert_eq!((qhd_crop.width, qhd_crop.height), (2560, 1440));
+        // 对齐后仍超出边界（1708 * 1.5 = 2562 > 2560）拒绝
+        assert_eq!(
+            compute_region_crop(mon_qhd, 1.5, 0.0, 0.0, 1708.0, 960.0)
+                .unwrap_err()
+                .code,
+            AppErrorCode::InvalidRegionBounds
+        );
+
+        // 小于 160x120 拒绝
+        assert_eq!(
+            compute_region_crop(mon, 1.0, 0.0, 0.0, 159.0, 120.0)
+                .unwrap_err()
+                .code,
+            AppErrorCode::InvalidRegionBounds
+        );
+        assert_eq!(
+            compute_region_crop(mon, 1.0, 0.0, 0.0, 160.0, 119.0)
+                .unwrap_err()
+                .code,
+            AppErrorCode::InvalidRegionBounds
+        );
+
+        // 负坐标或越界拒绝
+        assert_eq!(
+            compute_region_crop(mon, 1.0, -1.0, 0.0, 200.0, 200.0)
+                .unwrap_err()
+                .code,
+            AppErrorCode::InvalidRegionBounds
+        );
+        assert_eq!(
+            compute_region_crop(mon, 1.0, 1800.0, 0.0, 200.0, 200.0)
+                .unwrap_err()
+                .code,
+            AppErrorCode::InvalidRegionBounds
+        );
     }
 }

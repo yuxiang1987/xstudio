@@ -284,6 +284,8 @@ export interface StartExportResponse {
   frameStreamPort: number;
   authToken: string;
   selectedEncoder: string;
+  decodeWidth: number;
+  decodeHeight: number;
 }
 
 // Backend-to-frontend event payloads (10 events)

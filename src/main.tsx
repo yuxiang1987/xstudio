@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import "./styles/tokens.css";
 import "./styles/global.css";
+import "./styles/app.css";
 import { EditorMainWindow } from "./windows/EditorMainWindow";
 import { RecorderIslandWindow } from "./windows/RecorderIslandWindow";
 import { RegionSelectorWindow } from "./windows/RegionSelectorWindow";

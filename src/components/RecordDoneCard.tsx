@@ -1,0 +1,90 @@
+import type { RecordingSummary } from '../core/types';
+
+export interface RecordDoneCardProps {
+  summary: RecordingSummary;
+  fps: 30 | 60;
+  audioSummary: string;
+  onEnterEditor: () => void;
+  onBackToRecorder: () => void;
+  busy?: boolean;
+}
+
+function formatDuration(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  return `${String(mins).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
+}
+
+export function RecordDoneCard({
+  summary,
+  fps,
+  audioSummary,
+  onEnterEditor,
+  onBackToRecorder,
+  busy = false,
+}: RecordDoneCardProps) {
+  return (
+    <section className="recorder-done-card" aria-label="录制完成摘要">
+      <div className="recorder-row" data-tauri-drag-region>
+        <h2 className="recorder-done-title" style={{ flex: 1 }}>
+          录制完成
+        </h2>
+        <button
+          type="button"
+          className="recorder-btn"
+          onClick={onBackToRecorder}
+          disabled={busy}
+        >
+          返回录制
+        </button>
+      </div>
+
+      <div className="recorder-done-grid">
+        <div className="recorder-done-stat">
+          <span className="recorder-done-label">总时长</span>
+          <span className="recorder-done-value font-mono">{formatDuration(summary.durationSec)}</span>
+        </div>
+        <div className="recorder-done-stat">
+          <span className="recorder-done-label">帧率</span>
+          <span className="recorder-done-value tabular-nums">{fps} FPS</span>
+        </div>
+        <div className="recorder-done-stat">
+          <span className="recorder-done-label">音频源</span>
+          <span className="recorder-done-value">{audioSummary}</span>
+        </div>
+        <div className="recorder-done-stat">
+          <span className="recorder-done-label">光标采样</span>
+          <span className="recorder-done-value tabular-nums">{summary.pointerSampleCount} 条</span>
+        </div>
+        <div className="recorder-done-stat">
+          <span className="recorder-done-label">点击次数</span>
+          <span className="recorder-done-value tabular-nums">{summary.clickCount} 次</span>
+        </div>
+        <div className="recorder-done-stat">
+          <span className="recorder-done-label">手动标记</span>
+          <span className="recorder-done-value tabular-nums">{summary.liveMarkerCount} 个</span>
+        </div>
+      </div>
+
+      <div className="recorder-row" style={{ justifyContent: 'flex-end' }}>
+        <button
+          type="button"
+          className="recorder-btn"
+          disabled
+          title="仅保存原片功能将在 P3-T4 开放"
+        >
+          仅保存原片（暂未开放）
+        </button>
+        <button
+          type="button"
+          className="recorder-btn-primary"
+          onClick={onEnterEditor}
+          disabled={busy}
+        >
+          {busy ? '正在打开...' : '进入编辑器自动运镜'}
+        </button>
+      </div>
+    </section>
+  );
+}

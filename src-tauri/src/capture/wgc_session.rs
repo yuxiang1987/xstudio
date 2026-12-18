@@ -48,23 +48,34 @@ pub fn align_capture_dimensions(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
-/// 剥离 D3D11 `RowPitch` 行尾填充字节，将紧凑 BGRA 像素写入 `dst`。
-pub fn copy_bgra_strip_pitch(
+/// 剥离 D3D11 `RowPitch` 行尾填充字节，从 `(crop_x, crop_y)` 起裁剪 `width × height` 紧凑 BGRA 像素写入 `dst`。
+pub fn copy_bgra_region_strip_pitch(
     src: &[u8],
     row_pitch: usize,
+    crop_x: usize,
+    crop_y: usize,
     width: usize,
     height: usize,
     dst: &mut Vec<u8>,
 ) {
     let row_bytes = width.saturating_mul(4);
+    let x_offset_bytes = crop_x.saturating_mul(4);
     let total_bytes = row_bytes.saturating_mul(height);
     dst.clear();
-    if row_bytes == 0 || height == 0 || row_pitch < row_bytes {
+    if row_bytes == 0 || height == 0 || x_offset_bytes.saturating_add(row_bytes) > row_pitch {
         return;
     }
     dst.reserve(total_bytes);
-    for y in 0..height {
-        let start = match y.checked_mul(row_pitch) {
+    for row in 0..height {
+        let y = match crop_y.checked_add(row) {
+            Some(v) => v,
+            None => break,
+        };
+        let row_start = match y.checked_mul(row_pitch) {
+            Some(v) => v,
+            None => break,
+        };
+        let start = match row_start.checked_add(x_offset_bytes) {
             Some(v) => v,
             None => break,
         };
@@ -74,6 +85,18 @@ pub fn copy_bgra_strip_pitch(
         };
         dst.extend_from_slice(&src[start..end]);
     }
+}
+
+/// 剥离 D3D11 `RowPitch` 行尾填充字节，将紧凑 BGRA 像素写入 `dst`。
+#[cfg(test)]
+pub fn copy_bgra_strip_pitch(
+    src: &[u8],
+    row_pitch: usize,
+    width: usize,
+    height: usize,
+    dst: &mut Vec<u8>,
+) {
+    copy_bgra_region_strip_pitch(src, row_pitch, 0, 0, width, height, dst);
 }
 
 #[derive(Debug)]
@@ -139,8 +162,17 @@ pub enum WgcSessionEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CropRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WgcTarget {
     Monitor(isize),
+    MonitorRegion { handle: isize, crop: CropRect },
     Window(u64),
 }
 
@@ -335,7 +367,9 @@ fn create_capture_item(target: WgcTarget) -> Result<GraphicsCaptureItem, AppErro
     // SAFETY: 传入调用方校验过的显示器或窗口句柄；若句柄无效 WinRT 返回错误而非崩溃。
     let item = unsafe {
         match target {
-            WgcTarget::Monitor(handle) => interop.CreateForMonitor(HMONITOR(handle as *mut c_void)),
+            WgcTarget::Monitor(handle) | WgcTarget::MonitorRegion { handle, .. } => {
+                interop.CreateForMonitor(HMONITOR(handle as *mut c_void))
+            }
             WgcTarget::Window(hwnd) => {
                 interop.CreateForWindow(HWND(hwnd as usize as *mut c_void))
             }
@@ -447,10 +481,13 @@ fn run_wgc_thread(
             return;
         }
     };
-    let (aligned_w, aligned_h) = align_capture_dimensions(
-        initial_size.Width.max(0) as u32,
-        initial_size.Height.max(0) as u32,
-    );
+    let (aligned_w, aligned_h) = match target {
+        WgcTarget::MonitorRegion { crop, .. } => align_capture_dimensions(crop.width, crop.height),
+        _ => align_capture_dimensions(
+            initial_size.Width.max(0) as u32,
+            initial_size.Height.max(0) as u32,
+        ),
+    };
 
     let pool = Arc::new(FrameBufferPool::new(aligned_w, aligned_h));
     let (event_tx, event_rx) = bounded::<WgcSessionEvent>(16);
@@ -599,11 +636,30 @@ fn run_wgc_thread(
                     src_tex.GetDesc(&mut src_desc);
                 }
 
-                let copy_w = (content_size.Width as u32).min(src_desc.Width) & !1;
-                let copy_h = (content_size.Height as u32).min(src_desc.Height) & !1;
-                if copy_w == 0 || copy_h == 0 {
-                    return None;
-                }
+                let avail_w = (content_size.Width as u32).min(src_desc.Width);
+                let avail_h = (content_size.Height as u32).min(src_desc.Height);
+                let (crop_x, crop_y, copy_w, copy_h) = match target {
+                    WgcTarget::MonitorRegion { crop, .. } => {
+                        let cw = crop.width & !1;
+                        let ch = crop.height & !1;
+                        if cw == 0
+                            || ch == 0
+                            || crop.x.checked_add(cw).is_none_or(|r| r > avail_w)
+                            || crop.y.checked_add(ch).is_none_or(|b| b > avail_h)
+                        {
+                            return None;
+                        }
+                        (crop.x, crop.y, cw, ch)
+                    }
+                    _ => {
+                        let cw = avail_w & !1;
+                        let ch = avail_h & !1;
+                        if cw == 0 || ch == 0 {
+                            return None;
+                        }
+                        (0, 0, cw, ch)
+                    }
+                };
 
                 let mut st = staging_state.lock();
                 let staging_tex = ensure_staging_texture(
@@ -625,13 +681,16 @@ fn run_wgc_thread(
                     {
                         return None;
                     }
-                    let slice_len = (mapped.RowPitch as usize).saturating_mul(copy_h as usize);
+                    let needed_rows = (crop_y as usize).saturating_add(copy_h as usize);
+                    let slice_len = (mapped.RowPitch as usize).saturating_mul(needed_rows);
                     if !mapped.pData.is_null() && slice_len > 0 {
                         let slice =
                             std::slice::from_raw_parts(mapped.pData as *const u8, slice_len);
-                        copy_bgra_strip_pitch(
+                        copy_bgra_region_strip_pitch(
                             slice,
                             mapped.RowPitch as usize,
+                            crop_x as usize,
+                            crop_y as usize,
                             copy_w as usize,
                             copy_h as usize,
                             &mut buf,
@@ -722,6 +781,28 @@ mod tests {
         assert_eq!(
             dst,
             vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        );
+    }
+
+    #[test]
+    fn copy_bgra_region_strip_pitch_crops_subrect_accurately() {
+        // 4x3 BGRA（每行 16 字节），RowPitch = 20（含 4 字节填充）
+        let mut src = Vec::new();
+        for y in 0u8..3 {
+            for x in 0u8..4 {
+                src.extend_from_slice(&[x, y, x + y, 255]);
+            }
+            src.extend_from_slice(&[0xEE, 0xEE, 0xEE, 0xEE]);
+        }
+        let mut dst = Vec::new();
+        // 裁剪 (1, 1, 2, 2)
+        copy_bgra_region_strip_pitch(&src, 20, 1, 1, 2, 2, &mut dst);
+        assert_eq!(
+            dst,
+            vec![
+                1, 1, 2, 255, 2, 1, 3, 255, // y=1, x=1..2
+                1, 2, 3, 255, 2, 2, 4, 255, // y=2, x=1..2
+            ]
         );
     }
 

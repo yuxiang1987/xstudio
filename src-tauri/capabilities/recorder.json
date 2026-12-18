@@ -4,6 +4,11 @@
   "description": "Minimal permissions for recorder-island and region-selector windows.",
   "windows": ["recorder-island", "region-selector"],
   "permissions": [
+    "core:event:allow-emit",
+    "core:event:allow-emit-to",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-close",
     "core:window:allow-set-ignore-cursor-events",
     "core:window:allow-start-dragging",
     "dialog:allow-open",

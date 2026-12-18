@@ -1,0 +1,634 @@
+/* Shared P1-T4 layout and component styles reusing src/styles/tokens.css.
+   Keep html, body, #root transparent (defined in global.css).
+   Do NOT add CSS transition on playhead or high-frequency drag sliders/bars. */
+
+/* --- Recorder Island Window --- */
+
+.recorder-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 16px;
+  background: transparent;
+  user-select: none;
+}
+
+.recorder-island {
+  width: 100%;
+  min-height: var(--h-setup-island);
+  background: var(--panel-raised);
+  border: 1px solid var(--island-outline);
+  border-radius: var(--radius-island);
+  box-shadow: var(--shadow-island);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.recorder-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-control-gap);
+  width: 100%;
+}
+
+.recorder-drag-handle {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: grab;
+  padding: 2px 4px;
+}
+
+.recorder-select {
+  flex: 1;
+  min-width: 0;
+  height: var(--h-toolbar);
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline);
+  background: var(--control-well);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.recorder-btn {
+  height: var(--h-toolbar);
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline);
+  background: var(--control-well);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.recorder-btn:hover:not(:disabled) {
+  background: var(--wash-hover);
+}
+
+.recorder-btn[data-active="true"] {
+  background: var(--selection-wash);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.recorder-btn:disabled {
+  color: var(--text-tertiary);
+}
+
+.recorder-btn-record {
+  height: var(--h-toolbar);
+  padding: 0 14px;
+  border-radius: var(--radius-control);
+  background: var(--recorder-take-red);
+  color: var(--on-accent-fill);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.recorder-btn-record:disabled {
+  background: var(--recorder-well);
+  color: var(--text-tertiary);
+}
+
+.recorder-btn-primary {
+  height: var(--h-toolbar);
+  padding: 0 14px;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--on-accent-fill);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.recorder-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--recorder-take-red);
+  flex-shrink: 0;
+}
+
+.recorder-dot[data-paused="true"] {
+  background: var(--editor-amber);
+}
+
+.recorder-meter {
+  width: 56px;
+  height: 6px;
+  border-radius: var(--radius-mark);
+  background: var(--slider-rail);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.recorder-meter-fill {
+  height: 100%;
+  background: var(--recorder-mint);
+  transform-origin: left center;
+}
+
+.recorder-bar-active {
+  width: 100%;
+  height: var(--h-recording-bar);
+  background: var(--panel-raised);
+  border: 1px solid var(--island-outline);
+  border-radius: var(--radius-island);
+  box-shadow: var(--shadow-island);
+  display: flex;
+  align-items: center;
+  gap: var(--space-control-gap);
+  padding: 0 12px;
+}
+
+.recorder-countdown-num {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--recorder-take-red);
+  min-width: 24px;
+  text-align: center;
+}
+
+.recorder-done-card {
+  width: 100%;
+  background: var(--panel-raised);
+  border: 1px solid var(--island-outline);
+  border-radius: var(--radius-island);
+  box-shadow: var(--shadow-soft);
+  padding: var(--space-inspector-inset);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-tile-inset);
+}
+
+.recorder-done-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.recorder-done-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.recorder-done-stat {
+  background: var(--group-surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-row);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recorder-done-label {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.recorder-done-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.recorder-error {
+  font-size: 12px;
+  color: var(--text-destructive);
+  background: var(--card-fill);
+  border-radius: var(--radius-control);
+  padding: 6px 8px;
+}
+
+.recorder-hotkey-warn {
+  font-size: 11px;
+  color: var(--recorder-amber-ink);
+  background: var(--card-fill);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-control);
+  padding: 4px 8px;
+}
+
+/* --- Region Selector Window --- */
+
+.region-selector-root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+.region-selector-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* --- Editor Main Window --- */
+
+.editor-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--stage-bg);
+  color: var(--text-primary);
+  overflow: hidden;
+  user-select: none;
+}
+
+.editor-topbar {
+  height: 44px;
+  flex-shrink: 0;
+  background: var(--chrome-bar);
+  border-bottom: 1px solid var(--hairline);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.editor-topbar-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-control-gap);
+  min-width: 0;
+}
+
+.editor-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.editor-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  gap: 12px;
+  background: var(--stage-bg);
+  position: relative;
+}
+
+.editor-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.editor-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-soft);
+  background: var(--panel-surface);
+}
+
+.editor-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-secondary);
+}
+
+.editor-playback-bar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  background: var(--panel-raised);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-island);
+  box-shadow: var(--shadow-thumb);
+}
+
+.editor-timecode {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 124px;
+  text-align: center;
+}
+
+.editor-slider-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.editor-slider {
+  width: 88px;
+  accent-color: var(--slider-ink);
+  cursor: pointer;
+}
+
+/* --- Timeline --- */
+
+.timeline-panel {
+  flex-shrink: 0;
+  background: var(--panel-surface);
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-toolbar {
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.timeline-body {
+  display: flex;
+  height: 138px;
+}
+
+.timeline-headers {
+  width: 88px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--hairline);
+  background: var(--chrome-bar);
+  display: flex;
+  flex-direction: column;
+}
+
+.timeline-header-ruler {
+  height: 26px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.timeline-header-video {
+  height: 64px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.timeline-header-zoom {
+  height: 32px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--track-zoom-text);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.timeline-scroll {
+  flex: 1;
+  overflow-x: auto;
+  overflow-y: hidden;
+  position: relative;
+}
+
+.timeline-tracks {
+  position: relative;
+  min-width: 100%;
+  height: 100%;
+}
+
+.timeline-ruler {
+  height: 26px;
+  border-bottom: 1px solid var(--hairline);
+  position: relative;
+  cursor: ew-resize;
+  background: var(--panel-raised);
+}
+
+.timeline-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--hairline);
+  padding-left: 4px;
+  font-size: 10px;
+  line-height: 26px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.timeline-track-video {
+  height: 64px;
+  border-bottom: 1px solid var(--hairline);
+  position: relative;
+  background: var(--group-surface);
+}
+
+.timeline-track-video[data-tool="razor"] {
+  cursor: crosshair;
+}
+
+.timeline-clip {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  border-radius: var(--radius-control);
+  background: var(--track-video-soft);
+  border: 1.5px solid var(--track-video-stroke);
+  color: var(--track-video-soft-ink);
+  padding: 4px 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  cursor: inherit;
+}
+
+.timeline-clip[data-selected="true"] {
+  border-color: var(--accent);
+  background: var(--selection-wash);
+  color: var(--text-primary);
+}
+
+.timeline-clip-label {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-clip-dur {
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.timeline-track-zoom {
+  height: 32px;
+  border-bottom: 1px solid var(--hairline);
+  position: relative;
+  background: var(--panel-surface);
+}
+
+.timeline-zoom-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: var(--radius-mark);
+  background: var(--track-zoom-soft);
+  border: 1.5px solid var(--track-zoom-stroke);
+  color: var(--track-zoom-soft-ink);
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.timeline-zoom-clip[data-selected="true"] {
+  border-color: var(--accent);
+  background: var(--track-zoom-fill);
+  color: var(--track-zoom-ink);
+}
+
+.timeline-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 10;
+  will-change: transform;
+}
+
+.timeline-playhead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 12px;
+  height: 10px;
+  border-radius: 2px 2px 6px 6px;
+  background: var(--accent);
+}
+
+/* --- Toast & Modal --- */
+
+.editor-toast {
+  position: absolute;
+  bottom: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ink);
+  color: var(--on-ink);
+  padding: 8px 14px;
+  border-radius: var(--radius-row);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-soft);
+  z-index: 30;
+  pointer-events: none;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--shadow-soft-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+
+.modal-card {
+  width: 400px;
+  background: var(--panel-raised);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-island);
+  box-shadow: var(--shadow-soft);
+  padding: var(--space-inspector-inset);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.modal-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.modal-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-mark);
+  background: var(--slider-rail);
+  overflow: hidden;
+}
+
+.modal-progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

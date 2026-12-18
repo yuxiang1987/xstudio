@@ -19,6 +19,9 @@ pub fn run() {
             app.manage(audio::MicPreviewManager::default());
             app.manage(media::export_pipeline::ExportManager::default());
             app.manage(commands::capture_cmd::RecordingManager::default());
+            app.manage(input::hotkeys::HotkeyRegistryState::start(
+                app.handle().clone(),
+            ));
 
             let _ = project::storage::cleanup_projects_root_temp_files(
                 &project::storage::default_projects_root(),
@@ -60,6 +63,16 @@ pub fn run() {
 
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let label = window.label();
+                if label == capture::window_affinity::RECORDER_ISLAND_LABEL
+                    || label == "editor-main"
+                {
+                    window.app_handle().exit(0);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // capture_cmd (10)
             commands::capture_cmd::list_capture_sources,
@@ -87,6 +100,14 @@ pub fn run() {
             commands::export_cmd::finish_export_session,
             commands::export_cmd::cancel_export_session,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(hotkeys) = app_handle.try_state::<input::hotkeys::HotkeyRegistryState>()
+                {
+                    hotkeys.shutdown();
+                }
+            }
+        });
 }

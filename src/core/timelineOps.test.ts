@@ -1,0 +1,239 @@
+// @ts-expect-error -- @types/bun is not installed in package.json.
+import { describe, expect, test } from 'bun:test';
+import {
+  addManualZoomClip,
+  computeZoomAnchorScrollLeft,
+  rippleDeleteClip,
+  snapTimelineTime,
+  splitClipAt,
+  TimelineMap,
+} from './timelineOps';
+import type { ProjectSchema } from './types';
+
+function makeProject(overrides: Partial<ProjectSchema> = {}): ProjectSchema {
+  return {
+    schemaVersion: 1,
+    projectId: 'proj-1',
+    title: 'Test',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    sourceMedia: {
+      videoFile: 'raw_screen.mp4',
+      systemAudioFile: null,
+      micAudioFile: null,
+      pointerFile: 'pointer.json',
+      waveformFile: null,
+      width: 1920,
+      height: 1080,
+      fps: 60,
+      durationSec: 10,
+      hasSystemAudio: false,
+      hasMicAudio: false,
+    },
+    clips: [{ id: 'c1', label: 'Clip 1', sourceStart: 0, sourceEnd: 10 }],
+    markers: [],
+    zooms: [],
+    appearance: {
+      backgroundId: 'ocean',
+      aspectRatio: '16:9',
+      padding: 40,
+      cornerRadius: 12,
+      shadowIntensity: 40,
+      frameStyle: 'none',
+      tilt3D: false,
+    },
+    cursor: {
+      style: 'system',
+      scale: 1,
+      smoothness: 0.5,
+      clickRipple: true,
+      autoHideIdle: false,
+    },
+    audioMix: {
+      systemVolume: 100,
+      micVolume: 100,
+      duckingEnabled: false,
+    },
+    exportPreset: {
+      format: 'mp4_h264',
+      resolution: '1080p',
+      fps: 60,
+    },
+    ...overrides,
+  };
+}
+
+describe('TimelineMap', () => {
+  test('maps outputToSource and sourceToOutput across non-contiguous clips', () => {
+    const map = new TimelineMap([
+      { id: 'c1', label: 'A', sourceStart: 1, sourceEnd: 4 },
+      { id: 'c2', label: 'B', sourceStart: 6, sourceEnd: 10 },
+    ]);
+
+    expect(map.totalDuration).toBeCloseTo(7);
+    expect(map.outputToSource(0)?.sourceTime).toBeCloseTo(1);
+    expect(map.outputToSource(2)?.sourceTime).toBeCloseTo(3);
+    expect(map.outputToSource(3)?.clipId).toBe('c2');
+    expect(map.outputToSource(3)?.sourceTime).toBeCloseTo(6);
+    expect(map.outputToSource(5.5)?.sourceTime).toBeCloseTo(8.5);
+    expect(map.outputToSource(7)?.sourceTime).toBeCloseTo(10);
+
+    expect(map.sourceToOutput('c1', 2.5)).toBeCloseTo(1.5);
+    expect(map.sourceToOutput('c2', 7)).toBeCloseTo(4);
+    expect(map.sourceToOutput('c1', 5)).toBeNull();
+    expect(map.sourceToOutput('missing', 1)).toBeNull();
+  });
+});
+
+describe('splitClipAt', () => {
+  test('rejects splits closer than 0.60s to left or right edge', () => {
+    const project = makeProject({
+      clips: [{ id: 'c1', label: 'A', sourceStart: 0, sourceEnd: 5 }],
+    });
+
+    const tooLeft = splitClipAt(project, 'c1', 0.59);
+    expect(tooLeft.ok).toBe(false);
+    if (!tooLeft.ok) expect(tooLeft.reason).toBe('too_short');
+
+    const tooRight = splitClipAt(project, 'c1', 4.41);
+    expect(tooRight.ok).toBe(false);
+    if (!tooRight.ok) expect(tooRight.reason).toBe('too_short');
+  });
+
+  test('splits clip at exact 0.60s boundary and computes sourceMid', () => {
+    const project = makeProject({
+      clips: [{ id: 'c1', label: 'A', sourceStart: 2, sourceEnd: 7 }],
+    });
+
+    const res = splitClipAt(project, 'c1', 0.6, 'c2');
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.sourceMid).toBeCloseTo(2.6);
+      expect(res.project.clips).toHaveLength(2);
+      expect(res.project.clips[0]).toMatchObject({ id: 'c1', sourceStart: 2, sourceEnd: 2.6 });
+      expect(res.project.clips[1]).toMatchObject({ id: 'c2', sourceStart: 2.6, sourceEnd: 7 });
+    }
+  });
+});
+
+describe('rippleDeleteClip', () => {
+  test('rejects deleting the last remaining clip', () => {
+    const project = makeProject();
+    const res = rippleDeleteClip(project, 'c1');
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.reason).toBe('last_clip');
+  });
+
+  test('removes markers inside deleted range and shifts later markers left', () => {
+    const project = makeProject({
+      clips: [
+        { id: 'c1', label: 'A', sourceStart: 0, sourceEnd: 2 },
+        { id: 'c2', label: 'B', sourceStart: 2, sourceEnd: 5 },
+        { id: 'c3', label: 'C', sourceStart: 5, sourceEnd: 8 },
+      ],
+      markers: [
+        { id: 'm1', time: 1.0, label: 'before' },
+        { id: 'm2', time: 3.5, label: 'inside' },
+        { id: 'm3', time: 5.0, label: 'boundary-end' },
+        { id: 'm4', time: 7.0, label: 'after' },
+      ],
+    });
+
+    const res = rippleDeleteClip(project, 'c2');
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.deletedDuration).toBeCloseTo(3);
+      expect(res.project.clips.map((c) => c.id)).toEqual(['c1', 'c3']);
+      expect(res.project.markers.map((m) => [m.id, m.time])).toEqual([
+        ['m1', 1],
+        ['m3', 2],
+        ['m4', 4],
+      ]);
+    }
+  });
+
+  test('applies 0.60s uniform retention rule to overlapping zoom clips', () => {
+    const baseZoom = {
+      enterDuration: 0.7,
+      exitDuration: 0.7,
+      scale: 1.6,
+      mode: 'fixed' as const,
+      focus: { x: 0.5, y: 0.5 },
+      origin: 'automatic' as const,
+      easing: 'spring' as const,
+    };
+    const project = makeProject({
+      clips: [
+        { id: 'c1', label: 'A', sourceStart: 0, sourceEnd: 1.5 },
+        { id: 'c2', label: 'B', sourceStart: 1.5, sourceEnd: 3.0 }, // delete [1.5, 3.0], delta = 1.5
+        { id: 'c3', label: 'C', sourceStart: 3.0, sourceEnd: 8.0 },
+      ],
+      zooms: [
+        { ...baseZoom, id: 'z-drop-inside', startTime: 1.6, endTime: 2.8 },
+        { ...baseZoom, id: 'z-drop-short', startTime: 1.0, endTime: 2.0 }, // remaining 0.5 < 0.60 -> drop
+        { ...baseZoom, id: 'z-drop-short-2', startTime: 1.0, endTime: 2.5 }, // remaining 0.5 < 0.60 -> drop
+        { ...baseZoom, id: 'z-keep-exact', startTime: 0.9, endTime: 2.0 }, // remaining 0.60 -> keep [0.9, 1.5]
+        { ...baseZoom, id: 'z-keep-span', startTime: 1.0, endTime: 3.5 }, // overlap 1.5, remaining 1.0 -> keep [1.0, 2.0]
+        { ...baseZoom, id: 'z-shift-after', startTime: 4.0, endTime: 5.5 }, // shift -> [2.5, 4.0]
+      ],
+    });
+
+    const res = rippleDeleteClip(project, 'c2');
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.project.zooms.map((z) => [z.id, z.startTime, z.endTime])).toEqual([
+        ['z-keep-exact', 0.9, 1.5],
+        ['z-keep-span', 1.0, 2.0],
+        ['z-shift-after', 2.5, 4.0],
+      ]);
+    }
+  });
+});
+
+describe('addManualZoomClip', () => {
+  test('clamps to next zoom clip and rejects insufficient space', () => {
+    const project = makeProject({
+      zooms: [
+        {
+          id: 'z1',
+          startTime: 2.0,
+          endTime: 4.0,
+          enterDuration: 0.7,
+          exitDuration: 0.7,
+          scale: 1.6,
+          mode: 'auto',
+          focus: { x: 0.5, y: 0.5 },
+          origin: 'manual',
+          easing: 'spring',
+        },
+      ],
+    });
+
+    const okRes = addManualZoomClip(project, 0.5, 'z2');
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.zoom.startTime).toBeCloseTo(0.5);
+      expect(okRes.zoom.endTime).toBeCloseTo(2.0);
+    }
+
+    const tightRes = addManualZoomClip(project, 1.6);
+    expect(tightRes.ok).toBe(false);
+    if (!tightRes.ok) expect(tightRes.reason).toBe('insufficient_space');
+  });
+});
+
+describe('snapTimelineTime and computeZoomAnchorScrollLeft', () => {
+  test('snaps within 8px and bypasses when Alt is held', () => {
+    expect(snapTimelineTime(2.07, [0, 2, 5], 100, true, false)).toBe(2);
+    expect(snapTimelineTime(2.09, [0, 2, 5], 100, true, false)).toBe(2.09);
+    expect(snapTimelineTime(2.05, [0, 2, 5], 100, true, true)).toBe(2.05);
+    expect(snapTimelineTime(2.05, [0, 2, 5], 100, false, false)).toBe(2.05);
+  });
+
+  test('preserves anchor time when zooming timeline', () => {
+    // scrollLeft=100, anchorOffsetX=200, oldPxPerSec=50 => anchorTime=6s
+    // newPxPerSec=100 => nextScrollLeft = 6*100 - 200 = 400
+    expect(computeZoomAnchorScrollLeft(100, 200, 50, 100)).toBe(400);
+    expect(computeZoomAnchorScrollLeft(0, 50, 100, 50)).toBe(0);
+  });
+});

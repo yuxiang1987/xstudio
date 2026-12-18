@@ -3,6 +3,7 @@ use tauri::{AppHandle, State};
 
 use crate::commands::error::{AppError, AppErrorCode};
 use crate::commands::project_cmd::SavedFileResponse;
+use crate::input::hotkeys::HotkeyRegistryState;
 use crate::media::export_pipeline::ExportManager;
 use crate::media::hw_probe::EncoderProbeCache;
 use crate::project::schema::{AudioMixConfig, ExportFormat, TimelineClip};
@@ -37,6 +38,8 @@ pub struct StartExportResponse {
     pub frame_stream_port: u16,
     pub auth_token: String,
     pub selected_encoder: String,
+    pub decode_width: u32,
+    pub decode_height: u32,
 }
 
 #[tauri::command]
@@ -60,25 +63,34 @@ pub fn start_export_session(
     app: AppHandle,
     manager: State<'_, ExportManager>,
     probe_cache: State<'_, EncoderProbeCache>,
+    hotkeys: State<'_, HotkeyRegistryState>,
     request: StartExportRequest,
 ) -> Result<StartExportResponse, AppError> {
-    manager.start_session(app, probe_cache.inner(), request)
+    let res = manager.start_session(app, probe_cache.inner(), request)?;
+    hotkeys.mark_export_started(res.export_id.clone());
+    Ok(res)
 }
 
 #[tauri::command]
 pub fn finish_export_session(
     manager: State<'_, ExportManager>,
+    hotkeys: State<'_, HotkeyRegistryState>,
     export_id: String,
 ) -> Result<SavedFileResponse, AppError> {
-    manager.finish_session(&export_id)
+    let res = manager.finish_session(&export_id);
+    hotkeys.mark_export_ended(&export_id);
+    res
 }
 
 #[tauri::command]
 pub fn cancel_export_session(
     manager: State<'_, ExportManager>,
+    hotkeys: State<'_, HotkeyRegistryState>,
     export_id: String,
 ) -> Result<(), AppError> {
-    manager.cancel_session(&export_id)
+    let res = manager.cancel_session(&export_id);
+    hotkeys.mark_export_ended(&export_id);
+    res
 }
 
 #[cfg(test)]

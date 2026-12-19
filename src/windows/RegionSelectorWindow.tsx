@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
-import type { AppEventMap, RecorderPhase } from '../core/types';
+import type { AppEventMap, RecorderPhase, RegionSelectorMode } from '../core/types';
 import { ipcClient } from '../store/ipcClient';
 
 const MIN_PHYS_WIDTH = 160;
@@ -23,6 +23,9 @@ interface MonitorBoundPayload {
   monitorId: string;
   dpiScale: number;
   passthrough: boolean;
+  mode?: RegionSelectorMode;
+  previewRect?: Rect;
+  badgeLabel?: string;
 }
 
 interface DragState {
@@ -162,6 +165,9 @@ export function RegionSelectorWindow() {
 
   const monitorIdRef = useRef<string>('');
   const dpiRef = useRef<number>(window.devicePixelRatio || 1);
+  const modeRef = useRef<RegionSelectorMode>('region');
+  const previewRectRef = useRef<Rect | null>(null);
+  const badgeLabelRef = useRef<string | null>(null);
   const rectRef = useRef<Rect>(
     makeDefaultRect(
       window.innerWidth || 1280,
@@ -228,14 +234,75 @@ export function RegionSelectorWindow() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, vw, vh);
 
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const accent = isDark ? 'rgba(218, 122, 82, 0.96)' : 'rgba(196, 99, 63, 0.96)';
+    const handleAccent = isDark ? 'rgba(218, 122, 82, 0.98)' : 'rgba(196, 99, 63, 0.98)';
+
+    // 全屏显示器切换预览 / 单窗口悬停与选中高亮预览（强制鼠标穿透，不压暗桌面）
+    if (modeRef.current !== 'region') {
+      const raw = previewRectRef.current ?? { x: 0, y: 0, width: vw, height: vh };
+      const px = Math.max(0, Math.min(vw, raw.x));
+      const py = Math.max(0, Math.min(vh, raw.y));
+      const pw = Math.max(0, Math.min(vw - px, raw.width));
+      const ph = Math.max(0, Math.min(vh - py, raw.height));
+      if (pw >= 16 && ph >= 16) {
+        const target: Rect = { x: px, y: py, width: pw, height: ph };
+
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(
+          target.x + 1.5,
+          target.y + 1.5,
+          Math.max(0, target.width - 3),
+          Math.max(0, target.height - 3),
+        );
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(
+          target.x + 3.5,
+          target.y + 3.5,
+          Math.max(0, target.width - 7),
+          Math.max(0, target.height - 7),
+        );
+
+        drawCaptureViewfinder(ctx, target, 8, accent);
+
+        const badge = badgeLabelRef.current?.trim();
+        if (badge) {
+          ctx.font = '600 12px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+          const maxBadgeW = Math.max(80, Math.min(360, target.width - 28));
+          let displayText = badge;
+          if (ctx.measureText(displayText).width > maxBadgeW - 20) {
+            while (displayText.length > 4 && ctx.measureText(`${displayText}…`).width > maxBadgeW - 20) {
+              displayText = displayText.slice(0, -1);
+            }
+            displayText = `${displayText}…`;
+          }
+          const badgeW = Math.ceil(ctx.measureText(displayText).width + 20);
+          const badgeH = 26;
+          const badgeX = Math.min(Math.max(12, target.x + 14), Math.max(12, vw - badgeW - 12));
+          const badgeY = Math.min(Math.max(12, target.y + 14), Math.max(12, vh - badgeH - 12));
+
+          drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 7);
+          ctx.fillStyle = accent;
+          ctx.fill();
+
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(displayText, badgeX + 10, badgeY + badgeH / 2 + 0.5);
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
     const locked =
       phaseRef.current === 'countdown' ||
       phaseRef.current === 'recording' ||
       phaseRef.current === 'paused';
     const r = rectRef.current;
-    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-    const accent = isDark ? 'rgba(218, 122, 82, 0.96)' : 'rgba(196, 99, 63, 0.96)';
-    const handleAccent = isDark ? 'rgba(218, 122, 82, 0.98)' : 'rgba(196, 99, 63, 0.98)';
 
     // Full-screen dim mask with transparent cutout
     ctx.fillStyle = locked ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.25)';
@@ -316,6 +383,10 @@ export function RegionSelectorWindow() {
   useEffect(() => {
     const handleResize = () => {
       dpiRef.current = window.devicePixelRatio || dpiRef.current || 1;
+      if (modeRef.current !== 'region') {
+        draw();
+        return;
+      }
       const vw = window.innerWidth || 1;
       const vh = window.innerHeight || 1;
       const { minW, minH } = getMinLogical();
@@ -353,19 +424,27 @@ export function RegionSelectorWindow() {
     const setup = async () => {
       const u1 = await listen<MonitorBoundPayload>('region-selector://monitor-bound', (event) => {
         if (!active) return;
-        const { monitorId, dpiScale } = event.payload;
+        const { monitorId, dpiScale, mode, previewRect, badgeLabel } = event.payload;
         const prevMonitor = monitorIdRef.current;
+        const prevMode = modeRef.current;
         monitorIdRef.current = monitorId;
+        modeRef.current = mode ?? 'region';
+        previewRectRef.current = previewRect ?? null;
+        badgeLabelRef.current = badgeLabel ?? null;
         if (dpiScale > 0) {
           dpiRef.current = dpiScale;
         }
-        // Wait one frame for window resize to settle after set_position/set_size
+        // Wait one frame for window resize to settle after SetWindowPos
         window.requestAnimationFrame(() => {
           if (!active) return;
+          if (modeRef.current !== 'region') {
+            draw();
+            return;
+          }
           const vw = window.innerWidth || 1;
           const vh = window.innerHeight || 1;
           const { minW, minH } = getMinLogical();
-          if (prevMonitor !== monitorId) {
+          if (prevMonitor !== monitorId || prevMode !== 'region') {
             rectRef.current = makeDefaultRect(vw, vh, minW, minH);
           } else {
             rectRef.current = clampRect(rectRef.current, vw, vh, minW, minH);
@@ -404,7 +483,7 @@ export function RegionSelectorWindow() {
   }, [draw, emitSelectionNow, getMinLogical]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (isLocked || e.button !== 0) return;
+    if (isLocked || modeRef.current !== 'region' || e.button !== 0) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     canvas.setPointerCapture(e.pointerId);
@@ -429,7 +508,7 @@ export function RegionSelectorWindow() {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (isLocked) return;
+    if (isLocked || modeRef.current !== 'region') return;
     const px = e.clientX;
     const py = e.clientY;
     const drag = dragRef.current;

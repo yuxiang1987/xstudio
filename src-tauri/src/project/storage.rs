@@ -138,7 +138,8 @@ pub fn atomic_write_bytes(target_path: &Path, bytes: &[u8]) -> Result<(), AppErr
 }
 
 fn is_stale_temp_file_name(name: &str) -> bool {
-    name.ends_with(".xsc.tmp") || name.ends_with(".part.mp4") || name.ends_with(".part.m4a")
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".xsc.tmp") || lower.ends_with(".part.mp4") || lower.ends_with(".part.m4a")
 }
 
 /// 清理指定目录顶层遗留的 `*.xsc.tmp`、`*.part.mp4` 与 `*.part.m4a` 临时文件，返回删除数量。
@@ -517,5 +518,76 @@ mod tests {
         assert_eq!(load_err.code, AppErrorCode::SchemaVersionMismatch);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_and_load_project_cleanup_stale_temps_and_preserve_media() {
+        let root = unique_temp_dir("xstudio-root-cleanup-test");
+        let proj_dir = root.join("20261219_130000.xstudio");
+        let other_dir = root.join("other_folder");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        std::fs::create_dir_all(&other_dir).unwrap();
+
+        // 根目录残余与正常文件
+        std::fs::write(root.join("orphan.xsc.tmp"), b"stale").unwrap();
+        std::fs::write(root.join("orphan.part.mp4"), b"stale").unwrap();
+        std::fs::write(root.join("orphan.part.m4a"), b"stale").unwrap();
+        std::fs::write(root.join("notes.txt"), b"keep-root").unwrap();
+
+        // 非 .xstudio 子目录内文件不应被启动扫描越界清理
+        std::fs::write(other_dir.join("keep.part.mp4"), b"keep-other").unwrap();
+
+        // 工程目录内正常媒体与三类残余临时文件
+        let project_file = proj_dir.join(PROJECT_FILE_NAME);
+        let project = build_initial_project(InitialProjectParams {
+            project_id: "cleanup-proj".into(),
+            title: "Cleanup Test".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            duration_sec: 3.0,
+            has_system_audio: true,
+            has_mic_audio: true,
+            markers: Vec::new(),
+        });
+        save_project_atomic(&project_file, &project).unwrap();
+        std::fs::write(proj_dir.join(RAW_VIDEO_NAME), b"video-data").unwrap();
+        std::fs::write(proj_dir.join(SYS_AUDIO_NAME), b"sys-data").unwrap();
+        std::fs::write(proj_dir.join(MIC_AUDIO_NAME), b"mic-data").unwrap();
+        std::fs::write(proj_dir.join(POINTER_FILE_NAME), b"{}").unwrap();
+        std::fs::write(proj_dir.join("project.xsc.tmp"), b"stale-xsc").unwrap();
+        std::fs::write(proj_dir.join("render.part.mp4"), b"stale-mp4").unwrap();
+        std::fs::write(proj_dir.join("audio.part.m4a"), b"stale-m4a").unwrap();
+
+        let removed = cleanup_projects_root_temp_files(&root);
+        assert_eq!(removed, 6);
+
+        assert!(!root.join("orphan.xsc.tmp").exists());
+        assert!(!root.join("orphan.part.mp4").exists());
+        assert!(!root.join("orphan.part.m4a").exists());
+        assert!(root.join("notes.txt").is_file());
+        assert!(other_dir.join("keep.part.mp4").is_file());
+
+        assert!(!proj_dir.join("project.xsc.tmp").exists());
+        assert!(!proj_dir.join("render.part.mp4").exists());
+        assert!(!proj_dir.join("audio.part.m4a").exists());
+        assert_eq!(std::fs::read(proj_dir.join(RAW_VIDEO_NAME)).unwrap(), b"video-data");
+        assert_eq!(std::fs::read(proj_dir.join(SYS_AUDIO_NAME)).unwrap(), b"sys-data");
+        assert_eq!(std::fs::read(proj_dir.join(MIC_AUDIO_NAME)).unwrap(), b"mic-data");
+        assert!(project_file.is_file());
+
+        // 模拟再次产生残余并在 load_project_from_disk 载入时自动清理
+        std::fs::write(proj_dir.join("project.xsc.tmp"), b"stale-2").unwrap();
+        std::fs::write(proj_dir.join("export.part.mp4"), b"stale-2").unwrap();
+        std::fs::write(proj_dir.join("mix.part.m4a"), b"stale-2").unwrap();
+
+        let (_, loaded, _) = load_project_from_disk(&project_file).unwrap();
+        assert_eq!(loaded.project_id, "cleanup-proj");
+        assert!(!proj_dir.join("project.xsc.tmp").exists());
+        assert!(!proj_dir.join("export.part.mp4").exists());
+        assert!(!proj_dir.join("mix.part.m4a").exists());
+        assert_eq!(std::fs::read(proj_dir.join(RAW_VIDEO_NAME)).unwrap(), b"video-data");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -59,8 +59,15 @@ export interface ExportModalProps {
 }
 
 function getErrorMessage(err: unknown): string {
-  if (err && typeof err === 'object' && 'message' in err) {
-    return String((err as { message: unknown }).message);
+  if (err && typeof err === 'object') {
+    const code = 'code' in err ? String((err as { code: unknown }).code) : '';
+    const message = 'message' in err ? String((err as { message: unknown }).message) : '';
+    if (code === 'OUTPUT_FILE_LOCKED') {
+      return '目标文件正被其他程序占用，请关闭占用程序或另存为新文件名';
+    }
+    if (message) {
+      return message;
+    }
   }
   return String(err);
 }
@@ -90,6 +97,7 @@ export function ExportModal({
   const [probeReport, setProbeReport] = useState<HardwareEncoderReport | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [statusText, setStatusText] = useState<string>('就绪');
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const isAudioOnly = format === 'm4a_audio';
@@ -101,6 +109,7 @@ export function ExportModal({
   );
 
   const exportIdRef = useRef<string | null>(null);
+  const initialEncoderRef = useRef<string>('');
   const cancelledRef = useRef<boolean>(false);
   const cancellingRef = useRef<boolean>(false);
   const workerRef = useRef<Worker | null>(null);
@@ -137,6 +146,15 @@ export function ExportModal({
       }
       setPercent(Math.round(event.payload.percent));
       setEncoderName(event.payload.activeEncoder);
+      const isSoftwareFallback =
+        initialEncoderRef.current !== '' &&
+        event.payload.activeEncoder !== initialEncoderRef.current &&
+        (event.payload.activeEncoder === 'libx264' || event.payload.activeEncoder === 'libx265');
+      if (isSoftwareFallback) {
+        setFallbackNotice(
+          `硬件编码不可用，已自动切换为软件编码（${event.payload.activeEncoder}）`,
+        );
+      }
       setStatusText(
         `已编码 ${event.payload.encodedFrames} / ${event.payload.totalFrames} 帧 (${event.payload.speedFps.toFixed(1)} FPS)`,
       );
@@ -225,9 +243,11 @@ export function ExportModal({
     const timelineMap = new TimelineMap(project.clips);
     const totalFrames = isAudioOnly ? 0 : Math.max(1, Math.ceil(timelineMap.totalDuration * fps));
     cancelledRef.current = false;
+    initialEncoderRef.current = '';
     setExporting(true);
     setPercent(0);
     setEncoderName('');
+    setFallbackNotice(null);
     setStatusText(isAudioOnly ? '正在后台混音并导出 M4A 音频...' : '正在启动导出会话...');
 
     try {
@@ -249,6 +269,7 @@ export function ExportModal({
       }
 
       exportIdRef.current = session.exportId;
+      initialEncoderRef.current = session.selectedEncoder;
       setEncoderName(session.selectedEncoder);
 
       if (!isAudioOnly) {
@@ -425,6 +446,11 @@ export function ExportModal({
           <span style={{ fontSize: 11, color: 'var(--text-secondary)' }} className="tabular-nums">
             {statusText}
           </span>
+          {fallbackNotice ? (
+            <div className="recorder-hotkey-warn" role="status">
+              {fallbackNotice}
+            </div>
+          ) : null}
         </div>
 
         {errorText ? <div className="recorder-error">{errorText}</div> : null}

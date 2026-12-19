@@ -323,6 +323,84 @@ export function findAdjacentMarker(
   return null;
 }
 
+export const EDITOR_MIN_WINDOW_WIDTH = 840;
+export const EDITOR_MIN_WINDOW_HEIGHT = 600;
+export const EDITOR_COMPACT_BREAKPOINT = 1320;
+export const EDITOR_SIDEBAR_AUTO_COLLAPSE_WIDTH = 1280;
+export const EDITOR_NARROW_BREAKPOINT = 1120;
+export const EDITOR_MIN_STAGE_WIDTH = 520;
+export const EDITOR_COMPACT_MONITOR_STAGE_WIDTH = 580;
+export const EDITOR_SIDEBAR_WIDTH = 224;
+export const EDITOR_DEFAULT_INSPECTOR_WIDTH = 286;
+export const EDITOR_MIN_INSPECTOR_WIDTH = 280;
+export const EDITOR_MAX_INSPECTOR_WIDTH = 380;
+
+export interface EditorHorizontalLayout {
+  compactTimelineControls: boolean;
+  defaultSidebarOpen: boolean;
+  isNarrowWindow: boolean;
+  iconOnlyTimelineControls: boolean;
+  sidebarOverlay: boolean;
+  inspectorResizable: boolean;
+  effectiveInspectorWidth: number;
+  stageNetWidth: number;
+  compactMonitorControls: boolean;
+  titleMaxWidth: number;
+  timelineZoomSliderWidth: number;
+  stagePadding: number;
+  trackHeaderWidth: number;
+}
+
+export function computeEditorHorizontalLayout(
+  windowWidth: number,
+  options?: {
+    sidebarOpen?: boolean;
+    inspectorWidth?: number;
+  },
+): EditorHorizontalLayout {
+  const safeWidth = Math.max(EDITOR_MIN_WINDOW_WIDTH, Math.round(windowWidth));
+  const compactTimelineControls = safeWidth < EDITOR_COMPACT_BREAKPOINT;
+  const defaultSidebarOpen = safeWidth > EDITOR_SIDEBAR_AUTO_COLLAPSE_WIDTH;
+  const isNarrowWindow = safeWidth < EDITOR_NARROW_BREAKPOINT;
+  const iconOnlyTimelineControls = isNarrowWindow;
+  const sidebarOverlay = isNarrowWindow;
+  const inspectorResizable = !isNarrowWindow;
+  const sidebarOpen = options?.sidebarOpen ?? defaultSidebarOpen;
+  const flowSidebarWidth = sidebarOpen && !sidebarOverlay ? EDITOR_SIDEBAR_WIDTH : 0;
+
+  let effectiveInspectorWidth = EDITOR_DEFAULT_INSPECTOR_WIDTH;
+  if (inspectorResizable) {
+    const requested = options?.inspectorWidth ?? EDITOR_DEFAULT_INSPECTOR_WIDTH;
+    const maxAllowedByStage = Math.max(
+      EDITOR_DEFAULT_INSPECTOR_WIDTH,
+      safeWidth - flowSidebarWidth - EDITOR_MIN_STAGE_WIDTH - 1,
+    );
+    const upperBound = Math.min(EDITOR_MAX_INSPECTOR_WIDTH, maxAllowedByStage);
+    effectiveInspectorWidth = Math.round(
+      Math.min(upperBound, Math.max(EDITOR_MIN_INSPECTOR_WIDTH, requested)),
+    );
+  }
+
+  // Subtract 1px hairline divider between central stage and right inspector.
+  const stageNetWidth = safeWidth - flowSidebarWidth - effectiveInspectorWidth - 1;
+
+  return {
+    compactTimelineControls,
+    defaultSidebarOpen,
+    isNarrowWindow,
+    iconOnlyTimelineControls,
+    sidebarOverlay,
+    inspectorResizable,
+    effectiveInspectorWidth,
+    stageNetWidth,
+    compactMonitorControls: stageNetWidth < EDITOR_COMPACT_MONITOR_STAGE_WIDTH,
+    titleMaxWidth: isNarrowWindow ? 140 : 240,
+    timelineZoomSliderWidth: compactTimelineControls ? 64 : 96,
+    stagePadding: compactTimelineControls ? 16 : 28,
+    trackHeaderWidth: iconOnlyTimelineControls ? 52 : 112,
+  };
+}
+
 export const TIMELINE_NATURAL_MARKER_H = 26;
 export const TIMELINE_NATURAL_VIDEO_H = 64;
 export const TIMELINE_NATURAL_ZOOM_H = 32;
@@ -345,6 +423,7 @@ export function computeTimelineTrackHeights(
   controlsHeight: number;
   rulerHeight: number;
   overviewHeight: number;
+  viewportHeight: number;
   markerHeight: number;
   videoHeight: number;
   zoomHeight: number;
@@ -363,6 +442,7 @@ export function computeTimelineTrackHeights(
     controlsHeight,
     rulerHeight,
     overviewHeight,
+    viewportHeight,
     markerHeight: TIMELINE_NATURAL_MARKER_H * trackScale,
     videoHeight: TIMELINE_NATURAL_VIDEO_H * trackScale,
     zoomHeight: TIMELINE_NATURAL_ZOOM_H * trackScale,

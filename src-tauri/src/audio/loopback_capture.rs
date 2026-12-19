@@ -15,8 +15,10 @@ use crate::audio::silence_filler::SilenceFiller;
 use crate::audio::wav_writer::{WavWriter, TARGET_SAMPLE_RATE};
 use crate::audio::{
     convert_packet_to_48k_i16, create_device_enumerator, get_default_render_device,
-    get_device_by_id, get_device_id, guard_wave_format, ComGuard, MixFormatInfo,
-    SharedLevelEmitter,
+    get_device_by_id, get_device_friendly_name, get_device_id, guard_wave_format,
+    is_device_invalidated_error, reconnect_within_budget, AudioAlertStatus, AudioAlertStream,
+    ComGuard, MixFormatInfo, SharedLevelEmitter, AUDIO_RECONNECT_BUDGET,
+    AUDIO_RECONNECT_RETRY_INTERVAL,
 };
 use crate::clock::RecordingClock;
 
@@ -24,6 +26,87 @@ const SYS_CHANNELS: u16 = 2;
 const BUFFER_DURATION_100NS: i64 = 2_000_000; // 200ms
 const POLL_SLEEP: Duration = Duration::from_millis(10);
 const INIT_TIMEOUT: Duration = Duration::from_secs(3);
+
+struct ActiveLoopbackEndpoint {
+    audio_client: IAudioClient,
+    capture_client: IAudioCaptureClient,
+    mix_info: MixFormatInfo,
+    device_buffer_frames_at_48k: u64,
+    device_name: String,
+    keepalive_stop: Arc<AtomicBool>,
+    keepalive_thread: Option<JoinHandle<()>>,
+}
+
+impl ActiveLoopbackEndpoint {
+    fn shutdown(&mut self) {
+        self.keepalive_stop.store(true, Ordering::Release);
+        if let Some(ka) = self.keepalive_thread.take() {
+            let _ = ka.join();
+        }
+        // SAFETY: 停止 Loopback 采集流，随后随结构 Drop 释放 COM 接口。
+        let _ = unsafe { self.audio_client.Stop() };
+    }
+}
+
+impl Drop for ActiveLoopbackEndpoint {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn init_default_loopback_endpoint() -> Result<ActiveLoopbackEndpoint, String> {
+    let enumerator = create_device_enumerator()?;
+    let device = get_default_render_device(&enumerator)?;
+    let device_id = get_device_id(&device)?;
+    let device_name = get_device_friendly_name(&device);
+
+    // SAFETY: 在默认播放端点上激活 Loopback 采集用 IAudioClient。
+    let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
+        .map_err(|err| format!("激活 Loopback IAudioClient 失败: {err}"))?;
+    // SAFETY: 读取混音格式并用守卫释放。
+    let mix_ptr = unsafe { audio_client.GetMixFormat() }
+        .map_err(|err| format!("读取 Loopback 混音格式失败: {err}"))?;
+    let _mix_guard = guard_wave_format(mix_ptr);
+    let mix_info = MixFormatInfo::from_waveformat(mix_ptr)?;
+
+    // SAFETY: 以共享模式 + AUDCLNT_STREAMFLAGS_LOOPBACK 初始化采集流。
+    unsafe {
+        audio_client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
+            BUFFER_DURATION_100NS,
+            0,
+            mix_ptr,
+            None,
+        )
+    }
+    .map_err(|err| format!("初始化 Loopback 采集流失败: {err}"))?;
+
+    // SAFETY: 读取硬件缓冲帧数。
+    let buf_frames = unsafe { audio_client.GetBufferSize() }
+        .map_err(|err| format!("读取 Loopback 缓冲大小失败: {err}"))?;
+    let device_buffer_frames_at_48k = mix_info.frames_to_48k(u64::from(buf_frames));
+
+    // SAFETY: 获取采集客户端接口。
+    let capture_client: IAudioCaptureClient = unsafe { audio_client.GetService() }
+        .map_err(|err| format!("获取 Loopback IAudioCaptureClient 失败: {err}"))?;
+
+    // SAFETY: 启动 Loopback 采集流。
+    unsafe { audio_client.Start() }.map_err(|err| format!("启动 Loopback 采集流失败: {err}"))?;
+
+    let keepalive_stop = Arc::new(AtomicBool::new(false));
+    let keepalive_thread = spawn_silent_keepalive_thread(device_id, keepalive_stop.clone());
+
+    Ok(ActiveLoopbackEndpoint {
+        audio_client,
+        capture_client,
+        mix_info,
+        device_buffer_frames_at_48k,
+        device_name,
+        keepalive_stop,
+        keepalive_thread,
+    })
+}
 
 fn drain_loopback_packets(capture_client: &IAudioCaptureClient) {
     loop {
@@ -166,133 +249,58 @@ pub(crate) fn spawn_loopback_capture(
                     return false;
                 }
             };
-            let enumerator = match create_device_enumerator() {
-                Ok(e) => e,
+            let initial_endpoint = match init_default_loopback_endpoint() {
+                Ok(ep) => ep,
                 Err(err) => {
                     let _ = init_tx.send(Err(err));
                     return false;
                 }
             };
-            let device = match get_default_render_device(&enumerator) {
-                Ok(d) => d,
-                Err(err) => {
-                    let _ = init_tx.send(Err(err));
-                    return false;
-                }
-            };
-            let device_id = match get_device_id(&device) {
-                Ok(id) => id,
-                Err(err) => {
-                    let _ = init_tx.send(Err(err));
-                    return false;
-                }
-            };
-
-            // SAFETY: 在默认播放端点上激活 Loopback 采集用 IAudioClient。
-            let audio_client: IAudioClient = match unsafe { device.Activate(CLSCTX_ALL, None) } {
-                Ok(c) => c,
-                Err(err) => {
-                    let _ = init_tx.send(Err(format!("激活 Loopback IAudioClient 失败: {err}")));
-                    return false;
-                }
-            };
-            // SAFETY: 读取混音格式并用守卫释放。
-            let mix_ptr = match unsafe { audio_client.GetMixFormat() } {
-                Ok(p) => p,
-                Err(err) => {
-                    let _ = init_tx.send(Err(format!("读取 Loopback 混音格式失败: {err}")));
-                    return false;
-                }
-            };
-            let _mix_guard = guard_wave_format(mix_ptr);
-            let mix_info = match MixFormatInfo::from_waveformat(mix_ptr) {
-                Ok(info) => info,
-                Err(err) => {
-                    let _ = init_tx.send(Err(err));
-                    return false;
-                }
-            };
-
-            // SAFETY: 以共享模式 + AUDCLNT_STREAMFLAGS_LOOPBACK 初始化采集流。
-            if let Err(err) = unsafe {
-                audio_client.Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_LOOPBACK,
-                    BUFFER_DURATION_100NS,
-                    0,
-                    mix_ptr,
-                    None,
-                )
-            } {
-                let _ = init_tx.send(Err(format!("初始化 Loopback 采集流失败: {err}")));
-                return false;
-            }
-
-            // SAFETY: 读取硬件缓冲帧数。
-            let buf_frames = match unsafe { audio_client.GetBufferSize() } {
-                Ok(n) => n,
-                Err(err) => {
-                    let _ = init_tx.send(Err(format!("读取 Loopback 缓冲大小失败: {err}")));
-                    return false;
-                }
-            };
-            let device_buffer_frames_at_48k = mix_info.frames_to_48k(u64::from(buf_frames));
-
-            // SAFETY: 获取采集客户端接口。
-            let capture_client: IAudioCaptureClient = match unsafe { audio_client.GetService() } {
-                Ok(c) => c,
-                Err(err) => {
-                    let _ = init_tx.send(Err(format!("获取 Loopback IAudioCaptureClient 失败: {err}")));
-                    return false;
-                }
-            };
-
-            // SAFETY: 启动 Loopback 采集流成功后再创建 WAV 文件，避免 Start 失败残留空文件。
-            if let Err(err) = unsafe { audio_client.Start() } {
-                let _ = init_tx.send(Err(format!("启动 Loopback 采集流失败: {err}")));
-                return false;
-            }
 
             let mut wav_writer = match WavWriter::create(&wav_path, TARGET_SAMPLE_RATE, SYS_CHANNELS) {
                 Ok(w) => w,
                 Err(err) => {
-                    // SAFETY: 停止已启动的 Loopback 采集流。
-                    let _ = unsafe { audio_client.Stop() };
+                    drop(initial_endpoint);
                     let _ = init_tx.send(Err(format!("创建 audio_sys.wav 失败: {err}")));
                     return false;
                 }
             };
 
-            let keepalive_stop = Arc::new(AtomicBool::new(false));
-            let keepalive_thread = spawn_silent_keepalive_thread(device_id, keepalive_stop.clone());
-
             let _ = init_tx.send(Ok(()));
 
-            let filler = SilenceFiller::new(TARGET_SAMPLE_RATE, device_buffer_frames_at_48k);
+            let mut filler = SilenceFiller::new(
+                TARGET_SAMPLE_RATE,
+                initial_endpoint.device_buffer_frames_at_48k,
+            );
+            let mut endpoint: Option<ActiveLoopbackEndpoint> = Some(initial_endpoint);
             let mut last_resume_epoch = clock.resume_epoch();
-            let mut device_failed = false;
+            let mut lost_alerted = false;
 
             while !stop_for_thread.load(Ordering::Acquire) {
                 // 恢复录制瞬间若 epoch 递增，先排空暂停期硬件残留旧包
                 let current_epoch = clock.resume_epoch();
                 if current_epoch != last_resume_epoch {
                     last_resume_epoch = current_epoch;
-                    if !device_failed {
-                        drain_loopback_packets(&capture_client);
+                    if let Some(ep) = endpoint.as_ref() {
+                        drain_loopback_packets(&ep.capture_client);
                     }
                 }
 
                 let now = Instant::now();
                 let mut had_samples = false;
+                let mut needs_reconnect = false;
 
-                if !device_failed {
+                if let Some(ep) = endpoint.as_ref() {
                     loop {
                         // SAFETY: capture_client 有效。
-                        let next_frames = match unsafe { capture_client.GetNextPacketSize() } {
+                        let next_frames = match unsafe { ep.capture_client.GetNextPacketSize() } {
                             Ok(n) => n,
                             Err(err) => {
-                                eprintln!("[audio] loopback GetNextPacketSize failed, switching to silence fill: {err}");
-                                device_failed = true;
+                                eprintln!(
+                                    "[audio] loopback GetNextPacketSize failed (invalidated={}): {err}",
+                                    is_device_invalidated_error(&err)
+                                );
+                                needs_reconnect = true;
                                 break;
                             }
                         };
@@ -305,7 +313,7 @@ pub(crate) fn spawn_loopback_capture(
                         let mut flags = 0u32;
                         // SAFETY: 获取 Loopback 采集包。
                         if let Err(err) = unsafe {
-                            capture_client.GetBuffer(
+                            ep.capture_client.GetBuffer(
                                 &mut data_ptr,
                                 &mut num_frames,
                                 &mut flags,
@@ -313,23 +321,27 @@ pub(crate) fn spawn_loopback_capture(
                                 None,
                             )
                         } {
-                            eprintln!("[audio] loopback GetBuffer failed, switching to silence fill: {err}");
-                            device_failed = true;
+                            eprintln!(
+                                "[audio] loopback GetBuffer failed (invalidated={}): {err}",
+                                is_device_invalidated_error(&err)
+                            );
+                            needs_reconnect = true;
                             break;
                         }
 
                         let is_silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
                             || data_ptr.is_null();
-                        let frames_48k = mix_info.frames_to_48k(u64::from(num_frames)) as usize;
+                        let frames_48k = ep.mix_info.frames_to_48k(u64::from(num_frames)) as usize;
 
                         let converted = if !is_silent && num_frames > 0 {
-                            let byte_len = (num_frames as usize).saturating_mul(mix_info.block_align);
+                            let byte_len =
+                                (num_frames as usize).saturating_mul(ep.mix_info.block_align);
                             // SAFETY: 指针在 ReleaseBuffer 前有效且长度足够。
                             let slice = unsafe { std::slice::from_raw_parts(data_ptr, byte_len) };
                             convert_packet_to_48k_i16(
                                 slice,
                                 num_frames as usize,
-                                &mix_info,
+                                &ep.mix_info,
                                 usize::from(SYS_CHANNELS),
                             )
                         } else {
@@ -337,7 +349,7 @@ pub(crate) fn spawn_loopback_capture(
                         };
 
                         // SAFETY: 释放采集包。
-                        let _ = unsafe { capture_client.ReleaseBuffer(num_frames) };
+                        let _ = unsafe { ep.capture_client.ReleaseBuffer(num_frames) };
 
                         if !is_silent && !converted.0.is_empty() {
                             emitter.push_sys_samples(&converted.0, now);
@@ -350,6 +362,59 @@ pub(crate) fn spawn_loopback_capture(
                                     .write_zeros(converted.1 * usize::from(SYS_CHANNELS));
                             } else {
                                 let _ = wav_writer.write_samples(&converted.0);
+                            }
+                        }
+                    }
+                }
+
+                if needs_reconnect {
+                    // 立即释放失效 COM 接口与旧静音保活流，在 500ms 内重连新默认播放端点。
+                    endpoint = None;
+                    let reconnect_res = reconnect_within_budget(
+                        AUDIO_RECONNECT_BUDGET,
+                        AUDIO_RECONNECT_RETRY_INTERVAL,
+                        &stop_for_thread,
+                        || {
+                            if let Some(pts_ns) = clock.sample_pts_ns(Instant::now()) {
+                                let gap_frames =
+                                    filler.compute_gap_frames(pts_ns, wav_writer.written_frames());
+                                if gap_frames > 0 {
+                                    let _ = wav_writer.write_zeros(
+                                        (gap_frames as usize) * usize::from(SYS_CHANNELS),
+                                    );
+                                }
+                            }
+                        },
+                        init_default_loopback_endpoint,
+                    );
+                    match reconnect_res {
+                        Ok(new_ep) => {
+                            let new_name = new_ep.device_name.clone();
+                            filler = SilenceFiller::new(
+                                TARGET_SAMPLE_RATE,
+                                new_ep.device_buffer_frames_at_48k,
+                            );
+                            endpoint = Some(new_ep);
+                            lost_alerted = false;
+                            emitter.emit_audio_alert(
+                                AudioAlertStream::System,
+                                AudioAlertStatus::Reconnected,
+                                Some(new_name),
+                            );
+                        }
+                        Err(err) => {
+                            if let Some(msg) = err {
+                                eprintln!(
+                                    "[audio] loopback reconnect failed within 500ms, continuing with silence fill: {msg}"
+                                );
+                            }
+                            if !lost_alerted {
+                                lost_alerted = true;
+                                emitter.emit_audio_alert(
+                                    AudioAlertStream::System,
+                                    AudioAlertStatus::Lost,
+                                    None,
+                                );
                             }
                         }
                     }
@@ -371,13 +436,7 @@ pub(crate) fn spawn_loopback_capture(
                 thread::sleep(POLL_SLEEP);
             }
 
-            keepalive_stop.store(true, Ordering::Release);
-            if let Some(ka) = keepalive_thread {
-                let _ = ka.join();
-            }
-
-            // SAFETY: 停止 Loopback 采集流。
-            let _ = unsafe { audio_client.Stop() };
+            drop(endpoint);
 
             // 停录收尾时按 clock.final_duration_ns 精确对齐尾帧
             let target_duration_ns = final_duration_ns.load(Ordering::Acquire);

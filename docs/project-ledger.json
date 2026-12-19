@@ -1,8 +1,8 @@
 {
   "project": "XStudio",
   "version": "1.0.0",
-  "updatedAt": "2026-12-18T15:00:08+08:00",
-  "currentPhaseId": "P4",
+  "updatedAt": "2026-12-19T20:22:05+08:00",
+  "currentPhaseId": "P6",
   "phases": [
     {
       "id": "P0",
@@ -66,13 +66,13 @@
       "category": "core",
       "schedule": "第 5 周 (D21 - D25)",
       "durationDays": 5,
-      "status": "in_progress",
+      "status": "accepted",
       "signOffDirectors": [
         "frontend-editor-director",
         "technical-director"
       ],
       "exitGate": "30 分钟长录屏工程预览稳态 60 FPS；4K 60 FPS 导出内存峰值 <= 150MB 且主窗口零卡顿，中途取消 <= 1000ms 清理完毕且零 VideoFrame 显存泄漏。",
-      "acceptedAt": null
+      "acceptedAt": "2026-12-19T10:47:23+08:00"
     },
     {
       "id": "P5",
@@ -80,13 +80,13 @@
       "category": "added",
       "schedule": "第 6 周前半 (D26 - D28)",
       "durationDays": 3,
-      "status": "pending",
+      "status": "accepted",
       "signOffDirectors": [
         "technical-director",
         "qa-release-director"
       ],
       "exitGate": "15 类 AppErrorCode 异常故障注入全部优雅降级或自愈，零崩溃、零损坏容器、零系统鼠标钩子残留。",
-      "acceptedAt": null
+      "acceptedAt": "2026-12-19T20:22:05+08:00"
     },
     {
       "id": "P6",
@@ -94,7 +94,7 @@
       "category": "core",
       "schedule": "第 6 周后半 - 第 7 周初 (D29 - D32)",
       "durationDays": 4,
-      "status": "pending",
+      "status": "in_progress",
       "signOffDirectors": [
         "qa-release-director"
       ],
@@ -522,9 +522,9 @@
         "docs/UI-DESIGN-SPEC.md:602-704",
         "docs/PRD.md:225, 238, 242"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-19T10:47:23+08:00] bun run typecheck (tsc --noEmit exit 0); bun test (65 pass, 0 fail, 656 expect() calls across 10 files, exit 0); bun run build (vite build 62 modules transformed, exit 0); product-design-director independent read-only review passed against UI-DESIGN-SPEC.md:602-707 & PRD.md:225,238,242",
+      "completedAt": "2026-12-19T10:47:23+08:00"
     },
     {
       "id": "P5-T1",
@@ -541,9 +541,9 @@
         "docs/TDD.md:285-287, 458, 725",
         "docs/PRD.md:156, 292, 294"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[qa-release-director 验收通过 @ 2026-12-19T13:13:10+08:00] Win32 GetDiskFreeSpaceExW 500MB 开录拦截与 3s Condvar 守护 200MB 自动停录封包(stopReason=lowDiskSpace)、导出与原片保存无损文件锁预检(OutputFileLocked)及启动/载入期残余临时文件清理已实装并通过故障注入测试；实测 cargo check (exit 0), cargo test --lib (79 passed, 0 failed), bun run typecheck (exit 0), bun test (65 passed, 0 failed), bun run build (exit 0)，qa-release-director 独立复核签发准予交付",
+      "completedAt": "2026-12-19T13:13:10+08:00"
     },
     {
       "id": "P5-T2",
@@ -561,9 +561,9 @@
         "docs/TDD.md:220, 353-354, 363, 415-417, 900",
         "docs/PRD.md:152-155, 158, 291"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-19T14:59:34+08:00] cargo check exit 0 (0 new warnings); cargo test --lib 86 passed 0 failed (incl. window lifecycle, stealth tray fallback, WASAPI 500ms reconnect/silence fill, capture & export 5-frame fallback); bun run typecheck exit 0; bun test 65 passed 0 failed; bun run build exit 0 (1.13s); technical-director read-only review PASS",
+      "completedAt": "2026-12-19T14:59:34+08:00"
     },
     {
       "id": "P5-T3",
@@ -581,9 +581,9 @@
         "docs/TDD.md:355-358, 926, 949-955",
         "docs/PRD.md:157"
       ],
-      "status": "pending",
-      "evidence": null,
-      "completedAt": null
+      "status": "verified",
+      "evidence": "[technical-director 验收通过 @ 2026-12-19T20:22:05+08:00] cargo check exit 0; cargo test --lib exit 0 (92 passed, 0 failed, 含 dpi.rs 5档DPI/12组奇偶边界/负坐标副屏单测与 cursor_probe.rs 负坐标单测); bun run typecheck exit 0; bun test exit 0 (67 passed across 11 files, 含 displayFormat.test.ts); bun run build exit 0; technical-director 只读审查通过。注：本机检出双屏(DISPLAY1 2560x1440 主屏 + DISPLAY2 1920x1080 左侧负坐标副屏)，自动化单测已覆盖异构DPI与负坐标逻辑，真机双屏洋红/纯绿/纯红靶标肉眼核验待主人复核。",
+      "completedAt": "2026-12-19T20:22:05+08:00"
     },
     {
       "id": "P6-T1",

@@ -10,6 +10,7 @@ import type {
   PointerTrackFile,
   ProjectSchema,
   RecordingSummary,
+  RegionSelectorMode,
   SavedFileResponse,
   SaveProjectResponse,
   StartExportRequest,
@@ -23,8 +24,14 @@ export const ipcClient = {
   // Capture commands (10)
   listCaptureSources: () => invoke<CaptureSourcesResponse>('list_capture_sources'),
   getHotkeyStatus: () => invoke<HotkeyStatus>('get_hotkey_status'),
-  setRegionSelectorState: (args: { visible: boolean; monitorId?: string; passthrough: boolean }) =>
-    invoke<void>('set_region_selector_state', args),
+  setRegionSelectorState: (args: {
+    visible: boolean;
+    monitorId?: string;
+    passthrough: boolean;
+    previewMode?: RegionSelectorMode;
+    targetHwnd?: number;
+    badgeLabel?: string;
+  }) => invoke<void>('set_region_selector_state', args),
   switchAppWindow: (args: {
     target: AppWindowTarget;
     projectFilePath?: string;

@@ -3,12 +3,15 @@ import { describe, expect, test } from 'bun:test';
 import {
   applyScenePreset,
   computeAutoTimelineHeight,
+  computeEditorHorizontalLayout,
   computeTimelineTrackHeights,
+  EDITOR_MIN_STAGE_WIDTH,
   findAdjacentMarker,
   isEditableTarget,
   resolveEditorShortcut,
   SCENE_PRESETS,
   SHORTCUT_GROUPS,
+  TIMELINE_NATURAL_TOTAL_H,
 } from './editorWorkbench';
 import type { ProjectSchema } from './types';
 
@@ -177,11 +180,104 @@ describe('findAdjacentMarker and timeline height metrics', () => {
     expect(findAdjacentMarker(markers, 9.0, 'next')).toBeNull();
   });
 
-  test('scales 3 tracks cleanly inside minimum window budget', () => {
+  test('enforces horizontal breakpoints and minimum stage net width across 840x600, 1080p@150%, and 1080p@125%', () => {
+    // 840x600 minimum window (breakpoint B: < 1120px)
+    const minWindow = computeEditorHorizontalLayout(840, {
+      sidebarOpen: true,
+      inspectorWidth: 360,
+    });
+    expect(minWindow.compactTimelineControls).toBe(true);
+    expect(minWindow.defaultSidebarOpen).toBe(false);
+    expect(minWindow.isNarrowWindow).toBe(true);
+    expect(minWindow.iconOnlyTimelineControls).toBe(true);
+    expect(minWindow.sidebarOverlay).toBe(true);
+    expect(minWindow.inspectorResizable).toBe(false);
+    expect(minWindow.effectiveInspectorWidth).toBe(286);
+    expect(minWindow.stageNetWidth).toBe(553);
+    expect(minWindow.stageNetWidth).toBeGreaterThanOrEqual(EDITOR_MIN_STAGE_WIDTH);
+    expect(minWindow.compactMonitorControls).toBe(true);
+    expect(minWindow.titleMaxWidth).toBe(140);
+    expect(minWindow.timelineZoomSliderWidth).toBe(64);
+    expect(minWindow.stagePadding).toBe(16);
+    expect(minWindow.trackHeaderWidth).toBe(52);
+
+    // 1080p @ 150% DPI maximized (1280px logical width: breakpoint A < 1320px, <= 1280px auto-collapse)
+    const dpi150 = computeEditorHorizontalLayout(1280);
+    expect(dpi150.compactTimelineControls).toBe(true);
+    expect(dpi150.defaultSidebarOpen).toBe(false);
+    expect(dpi150.isNarrowWindow).toBe(false);
+    expect(dpi150.iconOnlyTimelineControls).toBe(false);
+    expect(dpi150.sidebarOverlay).toBe(false);
+    expect(dpi150.inspectorResizable).toBe(true);
+    expect(dpi150.timelineZoomSliderWidth).toBe(64);
+    expect(dpi150.stagePadding).toBe(16);
+    expect(dpi150.titleMaxWidth).toBe(240);
+    expect(dpi150.trackHeaderWidth).toBe(112);
+    expect(dpi150.stageNetWidth).toBe(993);
+    expect(dpi150.compactMonitorControls).toBe(false);
+
+    // 1080p @ 125% DPI maximized (1536px logical width: full layout)
+    const dpi125 = computeEditorHorizontalLayout(1536);
+    expect(dpi125.compactTimelineControls).toBe(false);
+    expect(dpi125.defaultSidebarOpen).toBe(true);
+    expect(dpi125.isNarrowWindow).toBe(false);
+    expect(dpi125.iconOnlyTimelineControls).toBe(false);
+    expect(dpi125.timelineZoomSliderWidth).toBe(96);
+    expect(dpi125.stagePadding).toBe(28);
+    expect(dpi125.trackHeaderWidth).toBe(112);
+    expect(dpi125.stageNetWidth).toBe(1025);
+    expect(dpi125.compactMonitorControls).toBe(false);
+
+    // Exact breakpoint boundaries & stage net width clamp when sidebar is open at 1120px
+    const at1120 = computeEditorHorizontalLayout(1120, {
+      sidebarOpen: true,
+      inspectorWidth: 380,
+    });
+    expect(at1120.isNarrowWindow).toBe(false);
+    expect(at1120.sidebarOverlay).toBe(false);
+    expect(at1120.stageNetWidth).toBeGreaterThanOrEqual(EDITOR_MIN_STAGE_WIDTH);
+    expect(at1120.effectiveInspectorWidth).toBe(375);
+
+    expect(computeEditorHorizontalLayout(1119).isNarrowWindow).toBe(true);
+    expect(computeEditorHorizontalLayout(1281).defaultSidebarOpen).toBe(true);
+    expect(computeEditorHorizontalLayout(1319).compactTimelineControls).toBe(true);
+    expect(computeEditorHorizontalLayout(1320).compactTimelineControls).toBe(false);
+  });
+
+  test('scales 3 tracks cleanly inside minimum window, 1080p@150%, and 1080p@125% vertical budgets', () => {
+    // 1080p @ 125% DPI: client 784px - 44px topbar = 740px available
+    expect(computeAutoTimelineHeight(740)).toBe(228);
+    // 1080p @ 150% DPI: client 640px - 44px topbar = 596px available
+    expect(computeAutoTimelineHeight(596)).toBe(228);
+    // Tight 150% DPI / non-maximized window: available 474px -> compactBudget = 196px
+    expect(computeAutoTimelineHeight(474)).toBe(196);
+    // 840x600 minimum window client 568px - 44px = 524px, and floor at 170px
     expect(computeAutoTimelineHeight(524)).toBe(228);
+    expect(computeAutoTimelineHeight(448)).toBe(170);
     expect(computeAutoTimelineHeight(380)).toBe(170);
-    const heights = computeTimelineTrackHeights(170, true, true);
-    expect(heights.trackScale).toBeGreaterThanOrEqual(0.5);
-    expect(heights.markerHeight + heights.videoHeight + heights.zoomHeight).toBeCloseTo(87, 1);
+
+    // Extreme minimum panelHeight=170 with 16px compact overview bar visible
+    const minWithOverview = computeTimelineTrackHeights(170, true, true);
+    expect(minWithOverview.controlsHeight).toBe(40);
+    expect(minWithOverview.rulerHeight).toBe(26);
+    expect(minWithOverview.overviewHeight).toBe(16);
+    expect(minWithOverview.viewportHeight).toBe(87);
+    expect(minWithOverview.trackScale).toBeCloseTo(87 / TIMELINE_NATURAL_TOTAL_H, 5);
+    expect(minWithOverview.markerHeight).toBeCloseTo((26 * 87) / 122, 4);
+    expect(minWithOverview.videoHeight).toBeCloseTo((64 * 87) / 122, 4);
+    expect(minWithOverview.zoomHeight).toBeCloseTo((32 * 87) / 122, 4);
+    expect(
+      minWithOverview.markerHeight + minWithOverview.videoHeight + minWithOverview.zoomHeight,
+    ).toBeCloseTo(87, 4);
+
+    // Without overview bar, viewportHeight reclaims 16px
+    const minNoOverview = computeTimelineTrackHeights(170, false, true);
+    expect(minNoOverview.overviewHeight).toBe(0);
+    expect(minNoOverview.viewportHeight).toBe(103);
+    expect(minNoOverview.trackScale).toBeCloseTo(103 / TIMELINE_NATURAL_TOTAL_H, 5);
+
+    // Track scale clamp boundaries [0.5, 2.0]
+    expect(computeTimelineTrackHeights(100, true, true).trackScale).toBe(0.5);
+    expect(computeTimelineTrackHeights(500, false, false).trackScale).toBe(2.0);
   });
 });

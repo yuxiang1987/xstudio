@@ -9,13 +9,19 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio::{AudioCaptureConfig, AudioCaptureHandle, MicPreviewManager};
-use crate::capture::sources::{self, MIN_CAPTURE_HEIGHT, MIN_CAPTURE_WIDTH};
+use crate::capture::disk_guard::{self, DiskSpaceGuardHandle, DiskSpaceProbe, DISK_POLL_INTERVAL};
+pub use crate::capture::dpi::compute_region_crop;
+use crate::capture::dpi::{
+    get_window_dpi_scale, physical_rect_to_monitor_local_logical, LogicalRect,
+};
+use crate::capture::sources;
 use crate::capture::wgc_session::{
-    CapturedFrame, CropRect, WgcSessionEvent, WgcSessionHandle, WgcTarget,
+    CapturedFrame, WgcSessionEvent, WgcSessionHandle, WgcTarget,
 };
 use crate::capture::window_affinity::{
-    apply_cursor_passthrough, apply_window_stealth, StealthState, RECORDER_ISLAND_LABEL,
-    REGION_SELECTOR_LABEL,
+    apply_cursor_passthrough, apply_window_stealth, evaluate_stealth_recording_policy,
+    hide_floating_windows_if_unverified, init_fallback_tray, StealthRecordingAction, StealthState,
+    RECORDER_ISLAND_LABEL, REGION_SELECTOR_LABEL,
 };
 use crate::clock::{RecorderPhase, RecordingClock};
 use crate::commands::error::{AppError, AppErrorCode};
@@ -134,12 +140,46 @@ const EVENT_TARGET_WINDOW_ALERT: &str = "recorder://target-window-alert";
 const EVENT_EDITOR_OPEN_PROJECT: &str = "editor://open-project";
 const EVENT_REGION_MONITOR_BOUND: &str = "region-selector://monitor-bound";
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RegionSelectorMode {
+    #[default]
+    Region,
+    DisplayPreview,
+    WindowPreview,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogicalRectPayload {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl From<LogicalRect> for LogicalRectPayload {
+    fn from(r: LogicalRect) -> Self {
+        Self {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RegionMonitorBoundPayload {
     monitor_id: String,
     dpi_scale: f64,
     passthrough: bool,
+    mode: RegionSelectorMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview_rect: Option<LogicalRectPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    badge_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -197,6 +237,7 @@ struct ActiveSession {
     markers: Vec<Marker>,
     next_marker_seq: u64,
     window_watcher: Option<JoinHandle<()>>,
+    disk_guard: Option<DiskSpaceGuardHandle>,
 }
 
 #[derive(Clone)]
@@ -249,11 +290,22 @@ struct ManagerState {
     last_pointer_events: Vec<PointerEventRecord>,
 }
 
-#[derive(Default)]
 struct RecordingManagerInner {
     clock: Arc<RecordingClock>,
     island_phys_rect: Arc<RwLock<Option<PhysicalRect>>>,
     state: Mutex<ManagerState>,
+    disk_probe: DiskSpaceProbe,
+}
+
+impl Default for RecordingManagerInner {
+    fn default() -> Self {
+        Self {
+            clock: Arc::new(RecordingClock::default()),
+            island_phys_rect: Arc::new(RwLock::new(None)),
+            state: Mutex::new(ManagerState::default()),
+            disk_probe: disk_guard::default_disk_space_probe(),
+        }
+    }
 }
 
 /// 录制会话全局管理器，持有 `RecordingClock`、活跃采集句柄与待落盘轨迹缓存。
@@ -263,6 +315,20 @@ pub struct RecordingManager {
 }
 
 impl RecordingManager {
+    #[cfg(test)]
+    fn with_disk_probe(disk_probe: DiskSpaceProbe) -> Self {
+        Self {
+            inner: Arc::new(RecordingManagerInner {
+                disk_probe,
+                ..RecordingManagerInner::default()
+            }),
+        }
+    }
+
+    pub(crate) fn check_start_disk_space(&self, target_dir: &std::path::Path) -> Result<u64, AppError> {
+        disk_guard::check_start_disk_space_with_probe(target_dir, &*self.inner.disk_probe)
+    }
+
     #[allow(dead_code)] // 供 P1-T2 接入
     pub fn clock(&self) -> Arc<RecordingClock> {
         self.inner.clock.clone()
@@ -347,8 +413,15 @@ impl RecordingManager {
             }
         };
 
-        let project_dir =
-            match storage::create_recording_project_dir(&storage::default_projects_root()) {
+        let projects_root = storage::default_projects_root();
+        if let Err(err) = self.check_start_disk_space(&projects_root) {
+            if expected_countdown_gen.is_some() {
+                self.inner.clock.reset_to_idle();
+            }
+            return Err(err);
+        }
+
+        let project_dir = match storage::create_recording_project_dir(&projects_root) {
                 Ok(dir) => dir,
                 Err(err) => {
                     if expected_countdown_gen.is_some() {
@@ -364,6 +437,19 @@ impl RecordingManager {
                 self.inner.clock.reset_to_idle();
             }
             return Err(err);
+        }
+
+        // 按 docs/TDD.md:220，若 WDA_EXCLUDEFROMCAPTURE 回读校验失败，进入 Recording 态前
+        // 自动隐藏悬浮窗口并确保系统托盘兜底就绪，避免控制条出现在成片画面内。
+        if let Some(stealth) = app.try_state::<StealthState>() {
+            if evaluate_stealth_recording_policy(*stealth, true)
+                == StealthRecordingAction::HideFloatingAndUseTray
+            {
+                hide_floating_windows_if_unverified(app, &stealth);
+                if let Err(err) = init_fallback_tray(app) {
+                    eprintln!("[stealth] failed to ensure fallback tray before recording: {err}");
+                }
+            }
         }
         self.refresh_island_rect(app);
 
@@ -476,6 +562,29 @@ impl RecordingManager {
             None
         };
 
+        let disk_guard = {
+            let app_clone = app.clone();
+            let manager_clone = self.clone();
+            DiskSpaceGuardHandle::start(
+                project_dir.clone(),
+                DISK_POLL_INTERVAL,
+                self.inner.disk_probe.clone(),
+                move |free_bytes| {
+                    eprintln!(
+                        "[disk-guard] available disk space dropped to {} bytes (< {} bytes); triggering safe stop.",
+                        free_bytes,
+                        disk_guard::MIN_RECORDING_FREE_BYTES
+                    );
+                    if let Err(err) =
+                        manager_clone.finish_recording(&app_clone, StopTrigger::LowDiskSpace)
+                    {
+                        eprintln!("[disk-guard] safe auto-stop failed: {err:?}");
+                    }
+                },
+            )
+            .ok()
+        };
+
         state.active = Some(ActiveSession {
             session_id,
             project_dir,
@@ -488,6 +597,7 @@ impl RecordingManager {
             markers: Vec::new(),
             next_marker_seq: 1,
             window_watcher,
+            disk_guard,
         });
         emit_state_changed(app, RecorderPhase::Recording, None, None, None);
         drop(state);
@@ -517,6 +627,9 @@ impl RecordingManager {
             live_marker_count,
             events,
         ) = if let Some(mut session) = active {
+            if let Some(guard) = session.disk_guard.as_ref() {
+                guard.signal_stop();
+            }
             // 优先卸载全局鼠标钩子，确保停录 100ms 内完成卸载
             session.mouse_hook.stop();
             let probe_result = session.cursor_probe.stop();
@@ -533,6 +646,9 @@ impl RecordingManager {
                 if watcher.thread().id() != thread::current().id() {
                     let _ = watcher.join();
                 }
+            }
+            if let Some(mut guard) = session.disk_guard.take() {
+                guard.stop();
             }
 
             let pointer_track = PointerTrackFile {
@@ -601,6 +717,16 @@ impl RecordingManager {
             let _ = apply_cursor_passthrough(&selector, false);
             let _ = selector.hide();
         }
+        // 若录制前因 WDA 降级隐藏了悬浮窗，安全停录完成后重新显示 recorder-island 以展示 RecordDoneCard。
+        if !summary.project_file_path.is_empty() {
+            if let Some(stealth) = app.try_state::<StealthState>() {
+                if !stealth.is_all_verified() {
+                    if let Some(island) = app.get_webview_window(RECORDER_ISLAND_LABEL) {
+                        let _ = island.show();
+                    }
+                }
+            }
+        }
         if let Some(hotkeys) = app.try_state::<HotkeyRegistryState>() {
             hotkeys.set_showing_done_card(!summary.project_file_path.is_empty());
         }
@@ -663,107 +789,8 @@ impl RecordingManager {
     }
 }
 
-fn invalid_region_bounds(message: impl Into<String>, detail: Option<String>) -> AppError {
-    AppError {
-        code: AppErrorCode::InvalidRegionBounds,
-        message: message.into(),
-        detail,
-    }
-}
-
-/// 将单显示器 `region-selector` 窗口内局部无符号逻辑坐标换算为物理裁剪矩形（160x120 下限 + 偶数向下对齐 + 越界校验），
-/// 并返回供 `CursorProbeHandle` 使用的全局物理屏幕矩形。
-pub fn compute_region_crop(
-    mon_rect: PhysicalRect,
-    dpi_scale: f64,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) -> Result<(CropRect, PhysicalRect), AppError> {
-    if !dpi_scale.is_finite() || dpi_scale <= 0.0 {
-        return Err(invalid_region_bounds(
-            "显示器 DPI 缩放系数无效",
-            Some(format!("dpi_scale={dpi_scale}")),
-        ));
-    }
-    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
-        return Err(invalid_region_bounds("框选区域坐标包含非法数值", None));
-    }
-    if x < 0.0 || y < 0.0 || width <= 0.0 || height <= 0.0 {
-        return Err(invalid_region_bounds(
-            "框选区域坐标必须为非负且宽高必须大于 0",
-            Some(format!("x={x}, y={y}, width={width}, height={height}")),
-        ));
-    }
-
-    let mon_w = mon_rect.right.saturating_sub(mon_rect.left).max(0) as u32;
-    let mon_h = mon_rect.bottom.saturating_sub(mon_rect.top).max(0) as u32;
-
-    let raw_x = (x * dpi_scale).round();
-    let raw_y = (y * dpi_scale).round();
-    let raw_w = (width * dpi_scale).round();
-    let raw_h = (height * dpi_scale).round();
-
-    if raw_x > u32::MAX as f64
-        || raw_y > u32::MAX as f64
-        || raw_w > u32::MAX as f64
-        || raw_h > u32::MAX as f64
-    {
-        return Err(invalid_region_bounds(
-            "框选区域坐标超出有效范围",
-            Some(format!("raw=({raw_x},{raw_y},{raw_w},{raw_h})")),
-        ));
-    }
-
-    let crop_x = raw_x as u32;
-    let crop_y = raw_y as u32;
-    let crop_w = raw_w as u32;
-    let crop_h = raw_h as u32;
-
-    if crop_w < MIN_CAPTURE_WIDTH || crop_h < MIN_CAPTURE_HEIGHT {
-        return Err(invalid_region_bounds(
-            format!("框选区域物理尺寸不得小于 {MIN_CAPTURE_WIDTH}×{MIN_CAPTURE_HEIGHT}"),
-            Some(format!("crop={crop_w}x{crop_h}")),
-        ));
-    }
-
-    let aligned_w = (crop_w & !1).max(MIN_CAPTURE_WIDTH);
-    let aligned_h = (crop_h & !1).max(MIN_CAPTURE_HEIGHT);
-
-    if crop_x.checked_add(aligned_w).is_none_or(|r| r > mon_w)
-        || crop_y.checked_add(aligned_h).is_none_or(|b| b > mon_h)
-    {
-        return Err(invalid_region_bounds(
-            "框选区域超出目标显示器物理边界",
-            Some(format!(
-                "crop=({crop_x},{crop_y},{aligned_w}x{aligned_h}), mon=({mon_w}x{mon_h})"
-            )),
-        ));
-    }
-
-    let crop = CropRect {
-        x: crop_x,
-        y: crop_y,
-        width: aligned_w,
-        height: aligned_h,
-    };
-    let source_rect = PhysicalRect {
-        left: mon_rect.left.saturating_add(crop_x as i32),
-        top: mon_rect.top.saturating_add(crop_y as i32),
-        right: mon_rect
-            .left
-            .saturating_add(crop_x.saturating_add(aligned_w) as i32),
-        bottom: mon_rect
-            .top
-            .saturating_add(crop_y.saturating_add(aligned_h) as i32),
-    };
-    Ok((crop, source_rect))
-}
-
 fn selector_dpi_scale(app: &AppHandle, fallback: f64) -> f64 {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
 
     let Some(window) = app.get_webview_window(REGION_SELECTOR_LABEL) else {
         return fallback;
@@ -771,13 +798,46 @@ fn selector_dpi_scale(app: &AppHandle, fallback: f64) -> f64 {
     let Ok(raw_hwnd) = window.hwnd() else {
         return fallback;
     };
-    // SAFETY: raw_hwnd 来自 Tauri 已创建的有效顶层窗口句柄。
-    let dpi = unsafe { GetDpiForWindow(HWND(raw_hwnd.0)) };
-    if dpi > 0 {
-        dpi as f64 / 96.0
-    } else {
-        fallback
+    get_window_dpi_scale(HWND(raw_hwnd.0), fallback)
+}
+
+/// 通过 Win32 `SetWindowPos` 一次性原子对齐 `region-selector` 到单个物理显示器 `rcMonitor`。
+/// 在异构 DPI 跨屏移动（含左/上负物理坐标副屏）时，二次调用可消除 `WM_DPICHANGED` 自动缩放引发的尺寸漂移。
+fn align_selector_to_monitor_rect(window: &tauri::WebviewWindow, rect: PhysicalRect) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE};
+
+    let width = ((rect.right as i64) - (rect.left as i64)).max(1) as i32;
+    let height = ((rect.bottom as i64) - (rect.top as i64)).max(1) as i32;
+
+    if let Ok(raw_hwnd) = window.hwnd() {
+        let hwnd = HWND(raw_hwnd.0);
+        // SAFETY: raw_hwnd 来自 Tauri 已创建的有效顶层窗口句柄。
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                rect.left,
+                rect.top,
+                width,
+                height,
+                SWP_NOACTIVATE,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                rect.left,
+                rect.top,
+                width,
+                height,
+                SWP_NOACTIVATE,
+            );
+        }
+        return;
     }
+
+    let _ = window.set_position(tauri::PhysicalPosition::new(rect.left, rect.top));
+    let _ = window.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
 }
 
 fn resolve_capture_source(
@@ -901,12 +961,16 @@ pub fn get_hotkey_status(state: State<'_, HotkeyRegistryState>) -> Result<Hotkey
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn set_region_selector_state(
     app: AppHandle,
     stealth: State<'_, StealthState>,
     visible: bool,
     monitor_id: Option<String>,
     passthrough: bool,
+    preview_mode: Option<RegionSelectorMode>,
+    target_hwnd: Option<u64>,
+    badge_label: Option<String>,
 ) -> Result<(), AppError> {
     let window = app
         .get_webview_window(REGION_SELECTOR_LABEL)
@@ -922,29 +986,45 @@ pub fn set_region_selector_state(
         return Ok(());
     }
 
-    let display =
-        sources::find_monitor_for_selector(monitor_id.as_deref()).ok_or_else(|| AppError {
-            code: AppErrorCode::CaptureSourceNotFound,
-            message: "未找到可用的目标物理显示器".into(),
-            detail: monitor_id,
-        })?;
+    let mode = preview_mode.unwrap_or(RegionSelectorMode::Region);
+    // 全屏预览与单窗口高亮预览强制开启鼠标穿透，杜绝遮罩吞噬用户点击或抢占焦点。
+    let effective_passthrough = match mode {
+        RegionSelectorMode::Region => passthrough,
+        RegionSelectorMode::DisplayPreview | RegionSelectorMode::WindowPreview => true,
+    };
 
-    let width = display
-        .rc_monitor
-        .right
-        .saturating_sub(display.rc_monitor.left)
-        .max(1) as u32;
-    let height = display
-        .rc_monitor
-        .bottom
-        .saturating_sub(display.rc_monitor.top)
-        .max(1) as u32;
+    let (display, preview_phys_rect) = match mode {
+        RegionSelectorMode::WindowPreview => {
+            let Some(hwnd) = target_hwnd.filter(|&h| h > 0) else {
+                let _ = apply_cursor_passthrough(&window, false);
+                let _ = window.hide();
+                return Ok(());
+            };
+            let Some((disp, win_rect)) = sources::find_monitor_for_window(hwnd) else {
+                let _ = apply_cursor_passthrough(&window, false);
+                let _ = window.hide();
+                return Ok(());
+            };
+            (disp, Some(win_rect))
+        }
+        RegionSelectorMode::Region | RegionSelectorMode::DisplayPreview => {
+            let disp = sources::find_monitor_for_selector(monitor_id.as_deref()).ok_or_else(
+                || AppError {
+                    code: AppErrorCode::CaptureSourceNotFound,
+                    message: "未找到可用的目标物理显示器".into(),
+                    detail: monitor_id,
+                },
+            )?;
+            let full_rect = if mode == RegionSelectorMode::DisplayPreview {
+                Some(disp.rc_monitor)
+            } else {
+                None
+            };
+            (disp, full_rect)
+        }
+    };
 
-    let _ = window.set_position(tauri::PhysicalPosition::new(
-        display.rc_monitor.left,
-        display.rc_monitor.top,
-    ));
-    let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+    align_selector_to_monitor_rect(&window, display.rc_monitor);
 
     let verified = if stealth.region_selector_verified {
         apply_window_stealth(&window)
@@ -963,7 +1043,8 @@ pub fn set_region_selector_state(
     }
 
     let _ = window.show();
-    apply_cursor_passthrough(&window, passthrough).map_err(|err| AppError {
+    align_selector_to_monitor_rect(&window, display.rc_monitor);
+    apply_cursor_passthrough(&window, effective_passthrough).map_err(|err| AppError {
         code: AppErrorCode::InvalidStateTransition,
         message: "切换区域框选窗口鼠标穿透状态失败".into(),
         detail: Some(err.to_string()),
@@ -977,13 +1058,20 @@ pub fn set_region_selector_state(
     }
 
     let dpi_scale = selector_dpi_scale(&app, display.dpi_scale);
+    let preview_rect = preview_phys_rect
+        .and_then(|rect| physical_rect_to_monitor_local_logical(rect, display.rc_monitor, dpi_scale))
+        .map(LogicalRectPayload::from);
+
     let _ = app.emit_to(
         REGION_SELECTOR_LABEL,
         EVENT_REGION_MONITOR_BOUND,
         RegionMonitorBoundPayload {
             monitor_id: display.monitor_id,
             dpi_scale,
-            passthrough,
+            passthrough: effective_passthrough,
+            mode,
+            preview_rect,
+            badge_label,
         },
     );
     Ok(())
@@ -1059,6 +1147,9 @@ pub fn start_recording(
     if let Some(hotkeys) = app.try_state::<HotkeyRegistryState>() {
         hotkeys.set_showing_done_card(false);
     }
+
+    // 进入倒计时或录制前先校验目标工程分区可用空间 >= 500 MB（零目录、零进程、零钩子）
+    state.check_start_disk_space(&storage::default_projects_root())?;
 
     if request.countdown_sec > 0 {
         // 预先校验目标源有效性，但不启动 WGC、不挂载钩子、不创建任何磁盘目录
@@ -1202,6 +1293,7 @@ pub fn stop_recording(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::wgc_session::CropRect;
     use serde_json::json;
 
     #[test]
@@ -1398,5 +1490,154 @@ mod tests {
                 .code,
             AppErrorCode::InvalidRegionBounds
         );
+    }
+
+    #[test]
+    fn start_disk_space_precheck_blocks_below_500mb_without_state_or_dir_pollution() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let nonexistent_root =
+            std::env::temp_dir().join(format!("xstudio-low-disk-start-{unique}"));
+        assert!(!nonexistent_root.exists());
+
+        let low_manager =
+            RecordingManager::with_disk_probe(Arc::new(|_| Ok(disk_guard::MIN_START_FREE_BYTES - 1)));
+        let err = low_manager
+            .check_start_disk_space(&nonexistent_root)
+            .unwrap_err();
+        assert_eq!(err.code, AppErrorCode::InsufficientDiskSpace);
+        assert_eq!(low_manager.clock().phase(), RecorderPhase::Idle);
+        assert!(!nonexistent_root.exists());
+
+        let ok_manager =
+            RecordingManager::with_disk_probe(Arc::new(|_| Ok(disk_guard::MIN_START_FREE_BYTES)));
+        assert_eq!(
+            ok_manager
+                .check_start_disk_space(&nonexistent_root)
+                .unwrap(),
+            disk_guard::MIN_START_FREE_BYTES
+        );
+        assert!(!nonexistent_root.exists());
+    }
+
+    #[test]
+    fn low_disk_space_guard_auto_stops_recording_and_paused_with_summary() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        for start_paused in [false, true] {
+            let unique = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let project_dir = std::env::temp_dir()
+                .join(format!("xstudio-low-disk-stop-{start_paused}-{unique}.xstudio"));
+            std::fs::create_dir_all(&project_dir).unwrap();
+
+            let clock = Arc::new(RecordingClock::new());
+            let t0 = Instant::now();
+            clock.begin_recording().unwrap();
+            assert!(clock.anchor_first_frame(t0));
+            if start_paused {
+                clock.pause_at(t0 + Duration::from_millis(300)).unwrap();
+                assert_eq!(clock.phase(), RecorderPhase::Paused);
+            } else {
+                assert_eq!(clock.phase(), RecorderPhase::Recording);
+            }
+
+            let free_bytes = Arc::new(AtomicU64::new(disk_guard::MIN_RECORDING_FREE_BYTES + 1024));
+            let probe_bytes = free_bytes.clone();
+            let probe: DiskSpaceProbe =
+                Arc::new(move |_| Ok(probe_bytes.load(Ordering::Acquire)));
+
+            let summary_slot: Arc<Mutex<Option<RecordingSummary>>> = Arc::new(Mutex::new(None));
+            let summary_out = summary_slot.clone();
+            let clock_cb = clock.clone();
+            let dir_cb = project_dir.clone();
+
+            let mut guard = DiskSpaceGuardHandle::start(
+                project_dir.clone(),
+                Duration::from_millis(15),
+                probe,
+                move |_| {
+                    let _ = clock_cb.stop();
+                    let duration_sec = clock_cb.final_duration_sec();
+                    let pointer_track = PointerTrackFile {
+                        schema_version: CURRENT_SCHEMA_VERSION,
+                        capture_width: 1920,
+                        capture_height: 1080,
+                        stop_trigger: StopTrigger::LowDiskSpace,
+                        events: Vec::new(),
+                    };
+                    storage::save_pointer_track_atomic(&dir_cb, &pointer_track).unwrap();
+
+                    let project = storage::build_initial_project(InitialProjectParams {
+                        project_id: "low-disk-test".into(),
+                        title: "Low Disk".into(),
+                        width: 1920,
+                        height: 1080,
+                        fps: 60,
+                        duration_sec,
+                        has_system_audio: false,
+                        has_mic_audio: false,
+                        markers: Vec::new(),
+                    });
+                    let project_file = dir_cb.join(PROJECT_FILE_NAME);
+                    storage::save_project_atomic(&project_file, &project).unwrap();
+                    clock_cb.reset_to_idle();
+
+                    *summary_out.lock() = Some(RecordingSummary {
+                        project_file_path: project_file.to_string_lossy().into_owned(),
+                        project_dir: dir_cb.to_string_lossy().into_owned(),
+                        duration_sec,
+                        pointer_sample_count: 0,
+                        click_count: 0,
+                        live_marker_count: 0,
+                        stop_reason: StopTrigger::LowDiskSpace,
+                    });
+                },
+            )
+            .unwrap();
+
+            // 跌破 200 MB
+            free_bytes.store(disk_guard::MIN_RECORDING_FREE_BYTES - 1, Ordering::Release);
+
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while summary_slot.lock().is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+
+            let summary = summary_slot
+                .lock()
+                .take()
+                .expect("low disk guard should trigger auto stop");
+            assert_eq!(summary.stop_reason, StopTrigger::LowDiskSpace);
+            let payload = RecorderStateChangedPayload {
+                phase: RecorderPhase::Idle,
+                countdown_remaining: None,
+                stop_reason: Some(StopTrigger::LowDiskSpace),
+                summary: Some(summary.clone()),
+            };
+            let payload_json = serde_json::to_value(&payload).unwrap();
+            assert_eq!(payload_json["stopReason"], "lowDiskSpace");
+            assert_eq!(payload_json["summary"]["stopReason"], "lowDiskSpace");
+            assert_eq!(clock.phase(), RecorderPhase::Idle);
+
+            let (_, loaded_proj, _) =
+                storage::load_project_from_disk(std::path::Path::new(&summary.project_file_path))
+                    .unwrap();
+            assert_eq!(loaded_proj.project_id, "low-disk-test");
+            let loaded_ptr =
+                storage::load_pointer_track_from_disk(std::path::Path::new(&summary.project_file_path))
+                    .unwrap();
+            assert_eq!(loaded_ptr.stop_trigger, StopTrigger::LowDiskSpace);
+
+            guard.stop();
+            let _ = std::fs::remove_dir_all(&project_dir);
+        }
     }
 }

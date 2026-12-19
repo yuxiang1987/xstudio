@@ -57,9 +57,93 @@
   font-size: 12px;
 }
 
+.recorder-window-picker {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.recorder-window-trigger {
+  width: 100%;
+  height: var(--h-toolbar);
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--hairline);
+  background: var(--control-well);
+  color: var(--text-primary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+}
+
+.recorder-window-trigger:hover {
+  background: var(--wash-hover);
+}
+
+.recorder-window-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recorder-window-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  max-height: 128px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--island-outline);
+  background: var(--panel-raised);
+  box-shadow: var(--shadow-island);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.recorder-window-option {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.recorder-window-option:hover,
+.recorder-window-option[data-selected="true"] {
+  background: var(--selection-wash);
+}
+
+.recorder-window-option-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recorder-window-option-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .recorder-btn {
   height: var(--h-toolbar);
   padding: 0 10px;
+  flex-shrink: 0;
   border-radius: var(--radius-control);
   border: 1px solid var(--hairline);
   background: var(--control-well);
@@ -71,10 +155,19 @@
   justify-content: center;
   gap: 6px;
   white-space: nowrap;
+  transition:
+    background-color var(--motion-micro),
+    opacity var(--motion-micro),
+    transform var(--motion-micro);
 }
 
 .recorder-btn:hover:not(:disabled) {
   background: var(--wash-hover);
+}
+
+.recorder-btn:active:not(:disabled) {
+  transform: scale(0.96);
+  opacity: 0.82;
 }
 
 .recorder-btn[data-active="true"] {
@@ -90,6 +183,7 @@
 .recorder-btn-record {
   height: var(--h-toolbar);
   padding: 0 14px;
+  flex-shrink: 0;
   border-radius: var(--radius-control);
   background: var(--recorder-take-red);
   color: var(--on-accent-fill);
@@ -100,16 +194,28 @@
   justify-content: center;
   gap: 6px;
   white-space: nowrap;
+  transition: opacity var(--motion-micro), transform var(--motion-micro);
+}
+
+.recorder-btn-record:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.recorder-btn-record:active:not(:disabled) {
+  opacity: 0.8;
+  transform: scale(0.96);
 }
 
 .recorder-btn-record:disabled {
   background: var(--recorder-well);
   color: var(--text-tertiary);
+  opacity: 0.4;
 }
 
 .recorder-btn-primary {
   height: var(--h-toolbar);
   padding: 0 14px;
+  flex-shrink: 0;
   border-radius: var(--radius-control);
   background: var(--accent);
   color: var(--on-accent-fill);
@@ -119,6 +225,16 @@
   align-items: center;
   justify-content: center;
   white-space: nowrap;
+  transition: opacity var(--motion-micro), transform var(--motion-micro);
+}
+
+.recorder-btn-primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.recorder-btn-primary:active:not(:disabled) {
+  opacity: 0.8;
+  transform: scale(0.96);
 }
 
 .recorder-dot {
@@ -129,7 +245,20 @@
   flex-shrink: 0;
 }
 
-.recorder-dot[data-paused="true"] {
+.recorder-pause-bars {
+  width: 10px;
+  height: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.recorder-pause-bar {
+  width: 3px;
+  height: 10px;
+  border-radius: 1px;
   background: var(--editor-amber);
 }
 
@@ -336,6 +465,7 @@
   width: 28px;
   height: 28px;
   flex-shrink: 0;
+  white-space: nowrap;
   border-radius: var(--radius-control);
   display: inline-flex;
   align-items: center;
@@ -397,8 +527,8 @@
 }
 
 .tb-icon {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
 }
 
@@ -737,7 +867,6 @@
   pointer-events: none;
   z-index: 25;
   opacity: 0;
-  transition: opacity var(--motion-fade);
 }
 
 .canvas-param-pill[data-visible="true"] {
@@ -834,6 +963,8 @@
 .monitor-ratio-select {
   height: 30px;
   padding: 0 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
   border-radius: var(--radius-row);
   border: 1px solid var(--hairline);
   background: var(--control-well);
@@ -906,6 +1037,7 @@
 .segmented-control {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 2px;
   border-radius: var(--radius-row);
   background: var(--control-well);
@@ -925,7 +1057,7 @@
   justify-content: center;
   gap: 4px;
   white-space: nowrap;
-  flex: 1;
+  flex: 1 0 auto;
   transition: background-color var(--motion-snappy), color var(--motion-snappy);
 }
 
@@ -1047,18 +1179,11 @@
 }
 
 .inspector-page[data-swap="forward"] {
-  animation: pageSwapForward 175ms cubic-bezier(0.25, 0.18, 0.2, 1);
+  animation: pageSwapForward var(--motion-page-swap);
 }
 
 .inspector-page[data-swap="back"] {
-  animation: pageSwapBack 175ms cubic-bezier(0.25, 0.18, 0.2, 1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .inspector-page[data-swap="forward"],
-  .inspector-page[data-swap="back"] {
-    animation: none;
-  }
+  animation: pageSwapBack var(--motion-page-swap);
 }
 
 .inspector-overview {
@@ -1475,12 +1600,20 @@
 
 .timeline-panel[data-icon-only="true"] .tb-btn {
   width: 28px;
+  height: 28px;
+  padding: 0 6px;
+}
+
+.timeline-panel[data-icon-only="true"] .timeline-seg .segmented-item {
+  width: 28px;
+  height: 28px;
   padding: 0 6px;
 }
 
 .timeline-zoom-group {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 4px;
 }
 
@@ -1782,7 +1915,7 @@
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 200ms ease-out;
+  transition: opacity var(--motion-fade);
 }
 
 .timeline-overview[data-visible="true"] {
@@ -1983,10 +2116,34 @@
 .modal-progress-fill {
   height: 100%;
   background: var(--accent);
+  transition: width var(--motion-progress);
 }
 
 .modal-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* --- Reduced Motion Accessibility Degradation (docs/UI-DESIGN-SPEC.md:674-707) --- */
+
+@media (prefers-reduced-motion: reduce) {
+  .inspector-page[data-swap="forward"],
+  .inspector-page[data-swap="back"] {
+    animation: none;
+  }
+
+  .inspector-nav-row:hover .inspector-nav-chevron {
+    transform: none;
+  }
+
+  .recorder-btn:active:not(:disabled),
+  .recorder-btn-record:active:not(:disabled),
+  .recorder-btn-primary:active:not(:disabled) {
+    transform: none;
+  }
+
+  .ctrl-slider-block[data-dragging="true"] .ctrl-slider-native::-webkit-slider-thumb {
+    transform: none;
+  }
 }

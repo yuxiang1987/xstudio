@@ -3,6 +3,7 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { RecordDoneCard } from '../components/RecordDoneCard';
+import { formatDisplayLabel } from '../core/displayFormat';
 import type {
   AppEventMap,
   AudioDeviceInfo,
@@ -11,6 +12,7 @@ import type {
   HotkeyStatus,
   RecorderPhase,
   RecordingSummary,
+  RegionSelectorMode,
   WindowInfo,
 } from '../core/types';
 import { ipcClient } from '../store/ipcClient';
@@ -31,8 +33,18 @@ function formatElapsed(sec: number): string {
 }
 
 function getErrorMessage(err: unknown): string {
-  if (err && typeof err === 'object' && 'message' in err) {
-    return String((err as { message: unknown }).message);
+  if (err && typeof err === 'object') {
+    const code = 'code' in err ? String((err as { code: unknown }).code) : '';
+    const message = 'message' in err ? String((err as { message: unknown }).message) : '';
+    if (code === 'INSUFFICIENT_DISK_SPACE') {
+      return message || '目标磁盘可用空间不足 500 MB，请释放磁盘空间后再开始录制';
+    }
+    if (code === 'OUTPUT_FILE_LOCKED') {
+      return '目标文件正被其他程序占用，请关闭占用程序或另存为新文件名';
+    }
+    if (message) {
+      return message;
+    }
   }
   return String(err);
 }
@@ -49,6 +61,8 @@ export function RecorderIslandWindow() {
   const [sourceKind, setSourceKind] = useState<'display' | 'window' | 'region'>('display');
   const [selectedDisplayId, setSelectedDisplayId] = useState<string>('');
   const [selectedWindowHwnd, setSelectedWindowHwnd] = useState<string>('');
+  const [windowMenuOpen, setWindowMenuOpen] = useState<boolean>(false);
+  const [hoveredWindowHwnd, setHoveredWindowHwnd] = useState<string | null>(null);
   const [regionRect, setRegionRect] = useState<RegionSelection | null>(null);
   const [hotkeyStatus, setHotkeyStatus] = useState<HotkeyStatus | null>(null);
 
@@ -63,7 +77,12 @@ export function RecorderIslandWindow() {
   const [savingRaw, setSavingRaw] = useState<boolean>(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [noticeText, setNoticeText] = useState<string | null>(null);
+  const [windowAlertText, setWindowAlertText] = useState<string | null>(null);
+  const [audioAlertText, setAudioAlertText] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const audioAlertTimerRef = useRef<number | null>(null);
+  const displayPreviewTimerRef = useRef<number | null>(null);
+  const windowPickerRef = useRef<HTMLDivElement | null>(null);
 
   const lastTickAtRef = useRef<number | null>(null);
   const sourceKindRef = useRef<'display' | 'window' | 'region'>('display');
@@ -84,13 +103,34 @@ export function RecorderIslandWindow() {
     regionRectRef.current = regionRect;
   }, [regionRect]);
 
+  const clearDisplayPreviewTimer = useCallback(() => {
+    if (displayPreviewTimerRef.current !== null) {
+      window.clearTimeout(displayPreviewTimerRef.current);
+      displayPreviewTimerRef.current = null;
+    }
+  }, []);
+
   const syncRegionSelectorDedup = useCallback(
-    (visible: boolean, monitorId: string | undefined, passthrough: boolean) => {
-      const key = `${visible}|${monitorId ?? ''}|${passthrough}`;
+    (
+      visible: boolean,
+      monitorId: string | undefined,
+      passthrough: boolean,
+      previewMode?: RegionSelectorMode,
+      targetHwnd?: number,
+      badgeLabel?: string,
+    ) => {
+      const key = `${visible}|${monitorId ?? ''}|${passthrough}|${previewMode ?? 'region'}|${targetHwnd ?? ''}|${badgeLabel ?? ''}`;
       if (lastSelectorKeyRef.current === key) return;
       lastSelectorKeyRef.current = key;
       void ipcClient
-        .setRegionSelectorState({ visible, monitorId, passthrough })
+        .setRegionSelectorState({
+          visible,
+          monitorId,
+          passthrough,
+          previewMode,
+          targetHwnd,
+          badgeLabel,
+        })
         .catch(() => {
           lastSelectorKeyRef.current = '';
         });
@@ -158,9 +198,13 @@ export function RecorderIslandWindow() {
             regionRectRef.current?.monitorId || selectedDisplayIdRef.current || undefined;
           if (payload.summary) {
             lastTickAtRef.current = null;
+            setWindowAlertText(null);
             setSummary(payload.summary);
             setPhase('stopped');
             if (sourceKindRef.current === 'region') {
+              syncRegionSelectorDedup(false, undefined, false);
+            } else {
+              clearDisplayPreviewTimer();
               syncRegionSelectorDedup(false, undefined, false);
             }
             return;
@@ -172,23 +216,37 @@ export function RecorderIslandWindow() {
           if (payload.phase === 'idle') {
             setElapsedSec(0);
             setMarkerCount(0);
+            setWindowAlertText(null);
             lastTickAtRef.current = null;
             if (sourceKindRef.current === 'region') {
-              syncRegionSelectorDedup(true, activeMonitorId, false);
+              syncRegionSelectorDedup(true, activeMonitorId, false, 'region');
             }
           } else if (payload.phase === 'countdown') {
+            clearDisplayPreviewTimer();
+            setWindowMenuOpen(false);
+            setHoveredWindowHwnd(null);
             if (sourceKindRef.current === 'region') {
-              syncRegionSelectorDedup(true, activeMonitorId, true);
+              syncRegionSelectorDedup(true, activeMonitorId, true, 'region');
+            } else {
+              syncRegionSelectorDedup(false, undefined, false);
             }
           } else if (payload.phase === 'recording') {
+            clearDisplayPreviewTimer();
+            setWindowMenuOpen(false);
+            setHoveredWindowHwnd(null);
             lastTickAtRef.current = performance.now();
             if (sourceKindRef.current === 'region') {
-              syncRegionSelectorDedup(true, activeMonitorId, true);
+              syncRegionSelectorDedup(true, activeMonitorId, true, 'region');
+            } else {
+              syncRegionSelectorDedup(false, undefined, false);
             }
           } else if (payload.phase === 'paused') {
+            clearDisplayPreviewTimer();
             lastTickAtRef.current = null;
             if (sourceKindRef.current === 'region') {
-              syncRegionSelectorDedup(true, activeMonitorId, true);
+              syncRegionSelectorDedup(true, activeMonitorId, true, 'region');
+            } else {
+              syncRegionSelectorDedup(false, undefined, false);
             }
           }
         },
@@ -229,11 +287,19 @@ export function RecorderIslandWindow() {
         'recorder://target-window-alert',
         (event) => {
           if (!active) return;
-          if (event.payload.kind === 'closed') {
-            setErrorText(`目标窗口「${event.payload.windowTitle}」已关闭`);
+          if (event.payload.kind === 'minimized') {
+            setWindowAlertText(
+              `目标窗口「${event.payload.windowTitle}」已最小化，正在保持静态画面继续录制`,
+            );
+          } else if (event.payload.kind === 'restored') {
+            setWindowAlertText(null);
+          } else if (event.payload.kind === 'closed') {
+            setWindowAlertText(null);
             if (event.payload.autoSavedSummary) {
               setSummary(event.payload.autoSavedSummary);
               setPhase('stopped');
+            } else {
+              setErrorText(`目标窗口「${event.payload.windowTitle}」已关闭`);
             }
           }
         },
@@ -243,6 +309,39 @@ export function RecorderIslandWindow() {
         return;
       }
       unlisteners.push(u4);
+
+      const uAudioAlert = await listen<AppEventMap['recorder://audio-alert']>(
+        'recorder://audio-alert',
+        (event) => {
+          if (!active) return;
+          const { stream, status, deviceName } = event.payload;
+          let text: string;
+          if (stream === 'mic') {
+            text =
+              status === 'reconnected'
+                ? `麦克风已切换至「${deviceName || '默认输入设备'}」`
+                : '麦克风连接已断开，已自动静音对齐继续录制';
+          } else {
+            text =
+              status === 'reconnected'
+                ? `系统音频设备已切换至「${deviceName || '默认播放设备'}」`
+                : '系统音频设备已断开，已自动静音补齐';
+          }
+          setAudioAlertText(text);
+          if (audioAlertTimerRef.current !== null) {
+            window.clearTimeout(audioAlertTimerRef.current);
+          }
+          audioAlertTimerRef.current = window.setTimeout(() => {
+            audioAlertTimerRef.current = null;
+            setAudioAlertText(null);
+          }, 4500);
+        },
+      );
+      if (!active) {
+        uAudioAlert();
+        return;
+      }
+      unlisteners.push(uAudioAlert);
 
       const u5 = await listen<RegionSelection>('region-selector://selection-changed', (event) => {
         if (!active) return;
@@ -287,6 +386,12 @@ export function RecorderIslandWindow() {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
+      if (audioAlertTimerRef.current !== null) {
+        window.clearTimeout(audioAlertTimerRef.current);
+      }
+      if (displayPreviewTimerRef.current !== null) {
+        window.clearTimeout(displayPreviewTimerRef.current);
+      }
       for (const unlisten of unlisteners) {
         unlisten();
       }
@@ -314,22 +419,65 @@ export function RecorderIslandWindow() {
     void emit('recorder://done-card-changed', { visible }).catch(() => {});
   }, [phase, summary]);
 
-  // Allow Esc while recorder-island holds focus in idle region mode.
+  // Allow Esc while recorder-island holds focus in idle mode to cancel region or preview overlays.
   useEffect(() => {
-    if (phase !== 'idle' || sourceKind !== 'region') return;
+    if (phase !== 'idle') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape') return;
+      clearDisplayPreviewTimer();
+      setWindowMenuOpen(false);
+      setHoveredWindowHwnd(null);
+      if (sourceKind === 'region') {
         lastSelectorKeyRef.current = '';
         setSourceKind('display');
         setRegionRect(null);
+        void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
+      } else if (sourceKind === 'window') {
+        lastSelectorKeyRef.current = '';
+        setSourceKind('display');
+        void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
+      } else {
+        lastSelectorKeyRef.current = '';
         void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, sourceKind]);
+  }, [phase, sourceKind, clearDisplayPreviewTimer]);
+
+  // Close custom window picker menu on outside click.
+  useEffect(() => {
+    if (!windowMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const container = windowPickerRef.current;
+      if (container && !container.contains(e.target as Node)) {
+        setWindowMenuOpen(false);
+        setHoveredWindowHwnd(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [windowMenuOpen]);
+
+  // Single-window mode: show passthrough CaptureViewfinder highlight around hovered or selected window.
+  useEffect(() => {
+    if (phase !== 'idle' || sourceKind !== 'window') return;
+    const targetKey = hoveredWindowHwnd ?? selectedWindowHwnd;
+    const hwnd = Number(targetKey);
+    if (!Number.isFinite(hwnd) || hwnd <= 0) {
+      syncRegionSelectorDedup(false, undefined, false);
+      return;
+    }
+    const targetWin = windows.find((w) => w.hwnd === hwnd);
+    const prefix = hoveredWindowHwnd && hoveredWindowHwnd !== selectedWindowHwnd ? '预览窗口' : '已选中窗口';
+    const badgeLabel = targetWin ? `${prefix} · ${targetWin.title}` : prefix;
+    syncRegionSelectorDedup(true, undefined, true, 'windowPreview', hwnd, badgeLabel);
+  }, [phase, sourceKind, hoveredWindowHwnd, selectedWindowHwnd, windows, syncRegionSelectorDedup]);
 
   const selectSourceKind = async (next: 'display' | 'window' | 'region') => {
+    clearDisplayPreviewTimer();
+    setWindowMenuOpen(false);
+    setHoveredWindowHwnd(null);
     setSourceKind(next);
     setErrorText(null);
     if (next === 'region') {
@@ -339,13 +487,17 @@ export function RecorderIslandWindow() {
           visible: true,
           monitorId: targetMonitor,
           passthrough: false,
+          previewMode: 'region',
         });
-        lastSelectorKeyRef.current = `true|${targetMonitor ?? ''}|false`;
+        lastSelectorKeyRef.current = `true|${targetMonitor ?? ''}|false|region||`;
       } catch (err) {
         lastSelectorKeyRef.current = '';
         setErrorText(getErrorMessage(err));
         setSourceKind('display');
       }
+    } else if (next === 'window') {
+      lastSelectorKeyRef.current = '';
+      void refreshDevices();
     } else {
       lastSelectorKeyRef.current = '';
       await ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
@@ -355,13 +507,45 @@ export function RecorderIslandWindow() {
   const handleDisplayChange = (monitorId: string) => {
     setSelectedDisplayId(monitorId);
     if (sourceKind === 'region' && phase === 'idle') {
-      lastSelectorKeyRef.current = `true|${monitorId}|false`;
+      clearDisplayPreviewTimer();
+      lastSelectorKeyRef.current = `true|${monitorId}|false|region||`;
       void ipcClient
-        .setRegionSelectorState({ visible: true, monitorId, passthrough: false })
+        .setRegionSelectorState({
+          visible: true,
+          monitorId,
+          passthrough: false,
+          previewMode: 'region',
+        })
         .catch((err) => {
           lastSelectorKeyRef.current = '';
           setErrorText(getErrorMessage(err));
         });
+    } else if (sourceKind === 'display' && phase === 'idle') {
+      clearDisplayPreviewTimer();
+      const idx = displays.findIndex((d) => d.monitorId === monitorId);
+      const target = idx >= 0 ? displays[idx] : undefined;
+      const badgeLabel = target ? formatDisplayLabel(target, idx, displays) : undefined;
+      lastSelectorKeyRef.current = `true|${monitorId}|true|displayPreview||${badgeLabel ?? ''}`;
+      void ipcClient
+        .setRegionSelectorState({
+          visible: true,
+          monitorId,
+          passthrough: true,
+          previewMode: 'displayPreview',
+          badgeLabel,
+        })
+        .catch(() => {
+          lastSelectorKeyRef.current = '';
+        });
+      displayPreviewTimerRef.current = window.setTimeout(() => {
+        displayPreviewTimerRef.current = null;
+        if (sourceKindRef.current === 'display') {
+          lastSelectorKeyRef.current = '';
+          void ipcClient
+            .setRegionSelectorState({ visible: false, passthrough: false })
+            .catch(() => {});
+        }
+      }, 1800);
     }
   };
 
@@ -385,6 +569,13 @@ export function RecorderIslandWindow() {
 
   const handleStart = async () => {
     if (!currentSource || busy) return;
+    clearDisplayPreviewTimer();
+    setWindowMenuOpen(false);
+    setHoveredWindowHwnd(null);
+    if (sourceKind !== 'region') {
+      lastSelectorKeyRef.current = '';
+      void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
+    }
     setErrorText(null);
     setBusy(true);
     setElapsedSec(0);
@@ -499,6 +690,10 @@ export function RecorderIslandWindow() {
 
   const handleEnterEditor = async () => {
     if (!summary || busy) return;
+    clearDisplayPreviewTimer();
+    setWindowMenuOpen(false);
+    setHoveredWindowHwnd(null);
+    lastSelectorKeyRef.current = '';
     setBusy(true);
     setErrorText(null);
     try {
@@ -523,6 +718,10 @@ export function RecorderIslandWindow() {
         filters: [{ name: 'XStudio 工程', extensions: ['xsc'] }],
       });
       if (typeof selected === 'string') {
+        clearDisplayPreviewTimer();
+        setWindowMenuOpen(false);
+        setHoveredWindowHwnd(null);
+        lastSelectorKeyRef.current = '';
         await ipcClient.switchAppWindow({
           target: 'editor',
           projectFilePath: selected,
@@ -535,6 +734,10 @@ export function RecorderIslandWindow() {
   };
 
   const handleCloseApp = async () => {
+    clearDisplayPreviewTimer();
+    setWindowMenuOpen(false);
+    setHoveredWindowHwnd(null);
+    lastSelectorKeyRef.current = '';
     await ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
     await ipcClient.setMicPreview({ enabled: false, deviceId: null }).catch(() => {});
     await getCurrentWebviewWindow()
@@ -578,26 +781,45 @@ export function RecorderIslandWindow() {
           </button>
         </div>
       ) : phase === 'recording' || phase === 'paused' ? (
-        <div className="recorder-bar-active" data-tauri-drag-region>
-          <span className="recorder-dot" data-paused={phase === 'paused'} />
-          <span className="font-mono" style={{ fontSize: 13, fontWeight: 600, minWidth: 46 }}>
-            {formatElapsed(elapsedSec)}
-          </span>
-          <button type="button" className="recorder-btn" onClick={handlePauseResume}>
-            {phase === 'paused' ? '继续' : '暂停'}
-          </button>
-          <button type="button" className="recorder-btn" onClick={handleAddMarker}>
-            打点 {markerCount > 0 ? `(${markerCount})` : ''}
-          </button>
-          <span style={{ flex: 1 }} data-tauri-drag-region />
-          <button
-            type="button"
-            className="recorder-btn-record"
-            onClick={handleStop}
-            disabled={busy}
-          >
-            停止
-          </button>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+          {windowAlertText ? (
+            <div className="recorder-hotkey-warn" role="status">
+              {windowAlertText}
+            </div>
+          ) : null}
+          {audioAlertText ? (
+            <div className="recorder-notice" role="status">
+              {audioAlertText}
+            </div>
+          ) : null}
+          <div className="recorder-bar-active" data-tauri-drag-region>
+            {phase === 'paused' ? (
+              <span className="recorder-pause-bars" role="img" aria-label="录制已暂停">
+                <span className="recorder-pause-bar" />
+                <span className="recorder-pause-bar" />
+              </span>
+            ) : (
+              <span className="recorder-dot" role="img" aria-label="正在录制" />
+            )}
+            <span className="font-mono" style={{ fontSize: 13, fontWeight: 600, minWidth: 46 }}>
+              {formatElapsed(elapsedSec)}
+            </span>
+            <button type="button" className="recorder-btn" onClick={handlePauseResume}>
+              {phase === 'paused' ? '继续' : '暂停'}
+            </button>
+            <button type="button" className="recorder-btn" onClick={handleAddMarker}>
+              打点 {markerCount > 0 ? `(${markerCount})` : ''}
+            </button>
+            <span style={{ flex: 1 }} data-tauri-drag-region />
+            <button
+              type="button"
+              className="recorder-btn-record"
+              onClick={handleStop}
+              disabled={busy}
+            >
+              停止
+            </button>
+          </div>
         </div>
       ) : (
         <section className="recorder-island" aria-label="悬浮录制岛">
@@ -655,25 +877,75 @@ export function RecorderIslandWindow() {
                 value={selectedDisplayId}
                 onChange={(e) => handleDisplayChange(e.target.value)}
               >
-                {displays.map((d) => (
+                {displays.map((d, idx) => (
                   <option key={d.monitorId} value={d.monitorId}>
-                    {d.name} {d.isPrimary ? '(主)' : ''}
+                    {formatDisplayLabel(d, idx, displays)}
                   </option>
                 ))}
               </select>
             ) : (
-              <select
-                className="recorder-select"
-                aria-label="选择窗口"
-                value={selectedWindowHwnd}
-                onChange={(e) => setSelectedWindowHwnd(e.target.value)}
-              >
-                {windows.map((w) => (
-                  <option key={w.hwnd} value={String(w.hwnd)}>
-                    {w.title}
-                  </option>
-                ))}
-              </select>
+              <div className="recorder-window-picker" ref={windowPickerRef}>
+                <button
+                  type="button"
+                  className="recorder-window-trigger"
+                  aria-label="选择窗口"
+                  aria-expanded={windowMenuOpen}
+                  onClick={() => {
+                    setWindowMenuOpen((open) => {
+                      if (open) {
+                        setHoveredWindowHwnd(null);
+                      }
+                      return !open;
+                    });
+                  }}
+                >
+                  <span className="recorder-window-trigger-label">
+                    {windows.find((w) => String(w.hwnd) === selectedWindowHwnd)?.title ??
+                      (windows.length > 0 ? '请选择录制窗口' : '未检测到可用窗口')}
+                  </span>
+                  <span aria-hidden="true">{windowMenuOpen ? '▴' : '▾'}</span>
+                </button>
+                {windowMenuOpen ? (
+                  <div
+                    className="recorder-window-menu"
+                    role="listbox"
+                    aria-label="可录制窗口列表"
+                    onMouseLeave={() => setHoveredWindowHwnd(null)}
+                  >
+                    {windows.length === 0 ? (
+                      <div className="recorder-window-option-meta" style={{ padding: '6px 8px' }}>
+                        暂无满足 160×120 的可见窗口
+                      </div>
+                    ) : (
+                      windows.map((w) => {
+                        const key = String(w.hwnd);
+                        const isSelected = key === selectedWindowHwnd;
+                        return (
+                          <button
+                            key={w.hwnd}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            data-selected={isSelected}
+                            className="recorder-window-option"
+                            onMouseEnter={() => setHoveredWindowHwnd(key)}
+                            onClick={() => {
+                              setSelectedWindowHwnd(key);
+                              setHoveredWindowHwnd(null);
+                              setWindowMenuOpen(false);
+                            }}
+                          >
+                            <span className="recorder-window-option-title">{w.title}</span>
+                            <span className="recorder-window-option-meta font-mono">
+                              {w.width}×{w.height}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                ) : null}
+              </div>
             )}
           </div>
 

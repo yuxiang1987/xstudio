@@ -2,6 +2,8 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type CanvasPillState,
   computeTimelineTrackHeights,
+  EDITOR_COMPACT_BREAKPOINT,
+  EDITOR_NARROW_BREAKPOINT,
   formatTimecode,
 } from '../core/editorWorkbench';
 import {
@@ -147,8 +149,8 @@ export function TimelinePanel({
   const [manualCollapsedHeaders, setManualCollapsedHeaders] = useState(false);
   const overviewTrackRef = useRef<HTMLDivElement | null>(null);
 
-  const compact = windowWidth < 1320;
-  const iconOnly = windowWidth < 1120;
+  const compact = windowWidth < EDITOR_COMPACT_BREAKPOINT;
+  const iconOnly = windowWidth < EDITOR_NARROW_BREAKPOINT;
   const collapsedHeaders = iconOnly || manualCollapsedHeaders;
   const trackWidthPx = Math.max(600, Math.ceil(totalDuration * pxPerSec) + 120);
 
@@ -371,6 +373,7 @@ export function TimelinePanel({
               className="segmented-item"
               data-active={tool === 'select'}
               onClick={() => onSetTool('select')}
+              aria-label="选择工具"
               title="选择工具"
             >
               <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
@@ -383,6 +386,7 @@ export function TimelinePanel({
               className="segmented-item"
               data-active={tool === 'razor'}
               onClick={() => onSetTool(tool === 'razor' ? 'select' : 'razor')}
+              aria-label="切割工具 (B)"
               title="切割工具 (B)"
             >
               <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
@@ -401,32 +405,42 @@ export function TimelinePanel({
             className="tb-btn"
             disabled={!project}
             onClick={onSplitAtPlayhead}
+            aria-label="在播放头处分段"
             title="在播放头处分段"
           >
+            <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
+              <line x1="8" y1="2.5" x2="8" y2="13.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              <path d="M5.5 5.5L3 8l2.5 2.5M10.5 5.5L13 8l-2.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
             <span className="tb-label">分段</span>
-            {iconOnly ? '✂' : null}
           </button>
           <button
             type="button"
             className="tb-btn"
             disabled={!selection}
             onClick={onDeleteSelected}
+            aria-label="删除选中项 (Delete)"
             title="删除选中项 (Delete)"
           >
+            <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
+              <path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
             <span className="tb-label">删除</span>
             <kbd className="tb-kbd">Delete</kbd>
-            {iconOnly ? '⌫' : null}
           </button>
           <button
             type="button"
             className="tb-btn"
             disabled={!project}
             onClick={onAddMarker}
+            aria-label="在播放头添加标记 (M)"
             title="在播放头添加标记 (M)"
           >
+            <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
+              <path d="M4.5 2.5v11M4.5 3h7l-1.8 2.8L11.5 8.5h-7" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
             <span className="tb-label">标记</span>
             <kbd className="tb-kbd">M</kbd>
-            {iconOnly ? '⚑' : null}
           </button>
         </div>
 
@@ -439,20 +453,27 @@ export function TimelinePanel({
               className="segmented-item"
               data-active={viewMode === 'video'}
               onClick={() => onSetViewMode('video')}
+              aria-label="画面模式"
               title="画面模式"
             >
+              <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
+                <rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M2.5 10.5l3.2-3 2.6 2.3 1.8-1.6 3.4 2.8" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+              </svg>
               <span className="tb-label">画面</span>
-              {iconOnly ? '▣' : null}
             </button>
             <button
               type="button"
               className="segmented-item"
               data-active={viewMode === 'waveform'}
               onClick={() => onSetViewMode('waveform')}
+              aria-label="波形模式"
               title="波形模式"
             >
+              <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
+                <path d="M2 8h2l1.4-4 2.2 8 2.2-6 1.6 3.5L13 8h1" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
               <span className="tb-label">波形</span>
-              {iconOnly ? '∿' : null}
             </button>
           </div>
 
@@ -461,6 +482,7 @@ export function TimelinePanel({
             className="tb-btn"
             data-active={snapEnabled}
             onClick={onToggleSnap}
+            aria-label="边缘磁吸"
             title="边缘磁吸（按住 Alt 拖拽临时绕过）"
           >
             <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
@@ -474,6 +496,7 @@ export function TimelinePanel({
             className="tb-btn"
             disabled={!project}
             onClick={onAutoPlanZooms}
+            aria-label="自动规划缩放"
             title="自动规划缩放"
           >
             <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">

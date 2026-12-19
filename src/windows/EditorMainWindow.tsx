@@ -20,6 +20,9 @@ import {
   ASPECT_RATIO_OPTIONS,
   type CanvasPillState,
   computeAutoTimelineHeight,
+  computeEditorHorizontalLayout,
+  EDITOR_COMPACT_MONITOR_STAGE_WIDTH,
+  EDITOR_SIDEBAR_AUTO_COLLAPSE_WIDTH,
   findAdjacentMarker,
   formatTimecode,
   isEditableTarget,
@@ -113,7 +116,7 @@ export function EditorMainWindow() {
     height: typeof window !== 'undefined' ? window.innerHeight : 900,
   }));
   const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth > 1280 : true,
+    typeof window !== 'undefined' ? window.innerWidth > EDITOR_SIDEBAR_AUTO_COLLAPSE_WIDTH : true,
   );
   const [inspectorWidth, setInspectorWidth] = useState(DEFAULT_INSPECTOR_WIDTH);
   const [customTimelineHeight, setCustomTimelineHeight] = useState<number | null>(null);
@@ -122,7 +125,12 @@ export function EditorMainWindow() {
   const [isPresetOpen, setIsPresetOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [canvasPill, setCanvasPill] = useState<CanvasPillState | null>(null);
-  const [stageSize, setStageSize] = useState({ width: 800, height: 500 });
+  const [stageSize, setStageSize] = useState(() => ({
+    width: computeEditorHorizontalLayout(
+      typeof window !== 'undefined' ? window.innerWidth : 1440,
+    ).stageNetWidth,
+    height: 500,
+  }));
   const [mediaSessionId, setMediaSessionId] = useState(0);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -167,7 +175,7 @@ export function EditorMainWindow() {
       const w = window.innerWidth;
       const h = window.innerHeight;
       setViewport({ width: w, height: h });
-      if (prevWidthRef.current > 1280 && w <= 1280) {
+      if (prevWidthRef.current > EDITOR_SIDEBAR_AUTO_COLLAPSE_WIDTH && w <= EDITOR_SIDEBAR_AUTO_COLLAPSE_WIDTH) {
         setSidebarOpen(false);
       }
       prevWidthRef.current = w;
@@ -213,7 +221,7 @@ export function EditorMainWindow() {
   useLayoutEffect(() => {
     pxPerSecRef.current = pxPerSec;
     if (playheadRef.current) {
-      playheadRef.current.style.transform = `translateX(${currentTimeRef.current * pxPerSec}px)`;
+      playheadRef.current.style.transform = `translate3d(${currentTimeRef.current * pxPerSec}px, 0, 0)`;
     }
     if (pendingScrollLeftRef.current !== null && scrollRef.current) {
       scrollRef.current.scrollLeft = pendingScrollLeftRef.current;
@@ -277,7 +285,7 @@ export function EditorMainWindow() {
   const syncPlayheadDom = useCallback((time: number, forceTimecode = false) => {
     const total = timelineMapRef.current.totalDuration;
     if (playheadRef.current) {
-      playheadRef.current.style.transform = `translateX(${time * pxPerSecRef.current}px)`;
+      playheadRef.current.style.transform = `translate3d(${time * pxPerSecRef.current}px, 0, 0)`;
     }
     if (progressFillRef.current) {
       const ratio = total > 0 ? Math.min(1, Math.max(0, time / total)) : 0;
@@ -926,8 +934,12 @@ export function EditorMainWindow() {
     Math.max(150, customTimelineHeight ?? autoTimelineHeight),
   );
 
-  const isNarrow = viewport.width < 1120;
-  const compactMonitor = stageSize.width < 580;
+  const horizontalLayout = computeEditorHorizontalLayout(viewport.width, {
+    sidebarOpen,
+    inspectorWidth,
+  });
+  const isNarrow = horizontalLayout.isNarrowWindow;
+  const compactMonitor = stageSize.width < EDITOR_COMPACT_MONITOR_STAGE_WIDTH;
   const audioSessionKey = assetUrls
     ? `${mediaSessionId}-${projectFilePath ?? 'none'}-${assetUrls.systemAudioUrl ?? 'empty'}-${assetUrls.micAudioUrl ?? 'empty'}`
     : 'none';
@@ -1063,7 +1075,7 @@ export function EditorMainWindow() {
       <div className="editor-workspace">
         <LeftSidebar
           open={sidebarOpen}
-          overlay={isNarrow}
+          overlay={horizontalLayout.sidebarOverlay}
           segments={timelineMap.segments}
           markers={project?.markers ?? []}
           selection={selection}
@@ -1087,7 +1099,7 @@ export function EditorMainWindow() {
         <section
           ref={stageRef}
           className="editor-stage"
-          data-compact={viewport.width < 1320}
+          data-compact={horizontalLayout.compactTimelineControls}
         >
           {project && assetUrls ? (
             <>
@@ -1188,6 +1200,7 @@ export function EditorMainWindow() {
                           appearance: { ...prev.appearance, tilt3D: !prev.appearance.tilt3D },
                         }))
                       }
+                      aria-label="屏幕 3D 透视"
                       title="屏幕 3D 透视"
                     >
                       <span aria-hidden="true">◇</span>
@@ -1198,6 +1211,7 @@ export function EditorMainWindow() {
                       type="button"
                       className="monitor-btn"
                       onClick={handleAddZoom}
+                      aria-label="在播放头添加缩放块"
                       title="在播放头添加缩放块"
                     >
                       <span aria-hidden="true">+</span>
@@ -1293,8 +1307,8 @@ export function EditorMainWindow() {
         <InspectorPanel
           project={project}
           route={inspectorRoute}
-          width={inspectorWidth}
-          resizable={!isNarrow}
+          width={horizontalLayout.effectiveInspectorWidth}
+          resizable={horizontalLayout.inspectorResizable}
           onWidthChange={setInspectorWidth}
           onRouteChange={setInspectorRoute}
           onBeginTransaction={beginProjectTransaction}

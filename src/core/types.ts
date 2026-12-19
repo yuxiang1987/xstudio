@@ -208,6 +208,8 @@ export interface HotkeyStatus {
 
 export type AppWindowTarget = 'recorder' | 'editor';
 
+export type RegionSelectorMode = 'region' | 'displayPreview' | 'windowPreview';
+
 export type CaptureSource =
   | { kind: 'display'; monitorId: string }
   | { kind: 'window'; hwnd: number }

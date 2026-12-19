@@ -34,10 +34,88 @@ use crate::commands::error::AppError;
 use crate::project::storage::{MIC_AUDIO_NAME, SYS_AUDIO_NAME};
 
 pub const EVENT_AUDIO_LEVEL: &str = "recorder://audio-level";
+pub const EVENT_AUDIO_ALERT: &str = "recorder://audio-alert";
+/// WASAPI `AUDCLNT_E_DEVICE_INVALIDATED` (`0x88890004`)。
+pub const AUDCLNT_E_DEVICE_INVALIDATED_HRESULT: i32 = 0x8889_0004u32 as i32;
+pub const AUDIO_RECONNECT_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
+pub const AUDIO_RECONNECT_RETRY_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(40);
 const WAVE_FORMAT_PCM_TAG: u16 = 0x0001;
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 0x0003;
 const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_GUID: GUID =
     GUID::from_u128(0x0000_0003_0000_0010_8000_00aa_0038_9b71);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioAlertStream {
+    Mic,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioAlertStatus {
+    Reconnected,
+    Lost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioAlertPayload {
+    pub stream: AudioAlertStream,
+    pub status: AudioAlertStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+}
+
+pub fn is_device_invalidated_hresult(code: i32) -> bool {
+    code == AUDCLNT_E_DEVICE_INVALIDATED_HRESULT
+}
+
+pub fn is_device_invalidated_error(err: &windows::core::Error) -> bool {
+    is_device_invalidated_hresult(err.code().0)
+}
+
+/// 在指定时间预算（规范为 `500ms`）内反复尝试重连音频端点；
+/// 重试空窗期持续执行 `on_gap_tick`（用于按 `RecordingClock` 差值写入静音零帧），
+/// 收到 `stop_flag` 时立即中止重试。
+pub(crate) fn reconnect_within_budget<T, E, F, G>(
+    budget: std::time::Duration,
+    retry_interval: std::time::Duration,
+    stop_flag: &AtomicBool,
+    mut on_gap_tick: G,
+    mut attempt: F,
+) -> Result<T, Option<E>>
+where
+    F: FnMut() -> Result<T, E>,
+    G: FnMut(),
+{
+    let deadline = Instant::now() + budget;
+    let mut last_err = None;
+    loop {
+        if stop_flag.load(Ordering::Acquire) {
+            return Err(last_err);
+        }
+        match attempt() {
+            Ok(endpoint) => {
+                on_gap_tick();
+                return Ok(endpoint);
+            }
+            Err(err) => {
+                last_err = Some(err);
+                on_gap_tick();
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(last_err);
+                }
+                let sleep_dur = retry_interval.min(deadline.saturating_duration_since(now));
+                if !sleep_dur.is_zero() {
+                    std::thread::sleep(sleep_dur);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,7 +200,7 @@ pub(crate) fn get_device_id(device: &IMMDevice) -> Result<String, String> {
     Ok(pwstr_to_string_and_free(raw))
 }
 
-fn get_device_friendly_name(device: &IMMDevice) -> String {
+pub(crate) fn get_device_friendly_name(device: &IMMDevice) -> String {
     // SAFETY: 只读打开设备属性存储并读取友好名称。
     let Ok(store) = (unsafe { device.OpenPropertyStore(STGM_READ) }) else {
         return "未知音频设备".to_string();
@@ -453,6 +531,22 @@ impl SharedLevelEmitter {
         );
     }
 
+    pub(crate) fn emit_audio_alert(
+        &self,
+        stream: AudioAlertStream,
+        status: AudioAlertStatus,
+        device_name: Option<String>,
+    ) {
+        let _ = self.app.emit(
+            EVENT_AUDIO_ALERT,
+            AudioAlertPayload {
+                stream,
+                status,
+                device_name,
+            },
+        );
+    }
+
     fn maybe_emit(&self, now: Instant) {
         let mut last = self.last_emit.lock();
         let should = match *last {
@@ -687,5 +781,81 @@ mod tests {
         let (samples, frames) = convert_packet_to_48k_i16(&raw, 2, &fmt, 1);
         assert_eq!(frames, 4);
         assert_eq!(samples.len(), 4);
+    }
+
+    #[test]
+    fn device_invalidated_hresult_matches_0x88890004() {
+        assert_eq!(AUDCLNT_E_DEVICE_INVALIDATED_HRESULT as u32, 0x8889_0004);
+        assert!(is_device_invalidated_hresult(0x8889_0004u32 as i32));
+        assert!(!is_device_invalidated_hresult(0));
+    }
+
+    #[test]
+    fn reconnect_within_500ms_budget_succeeds_and_fills_silence_gap() {
+        use crate::audio::silence_filler::SilenceFiller;
+
+        let stop = AtomicBool::new(false);
+        let filler = SilenceFiller::new(48_000, 480);
+        let mut written_frames = 0u64;
+        let mut simulated_pts_ms = 0u64;
+        let mut attempts = 0u32;
+
+        let started = Instant::now();
+        let res = reconnect_within_budget(
+            AUDIO_RECONNECT_BUDGET,
+            std::time::Duration::from_millis(20),
+            &stop,
+            || {
+                simulated_pts_ms += 60;
+                let gap = filler.compute_gap_frames(simulated_pts_ms * 1_000_000, written_frames);
+                written_frames += gap;
+            },
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err("device switching")
+                } else {
+                    Ok("USB Headset (New Default)")
+                }
+            },
+        );
+
+        assert_eq!(res, Ok("USB Headset (New Default)"));
+        assert_eq!(attempts, 3);
+        assert!(started.elapsed() < AUDIO_RECONNECT_BUDGET);
+        // tick1(60ms) 未超 100ms 阈值不补零；tick2(120ms) 触发补零 5760 帧；
+        // tick3(180ms) 剩余差值 2880 帧 <= 100ms 阈值不误插零。
+        assert_eq!(written_frames, 5_760);
+    }
+
+    #[test]
+    fn reconnect_exhaustion_falls_back_to_continuous_silence_alignment() {
+        use crate::audio::silence_filler::{expected_frames_at_ns, SilenceFiller};
+
+        let stop = AtomicBool::new(false);
+        let filler = SilenceFiller::new(48_000, 480);
+        let mut written_frames = 0u64;
+        let mut gap_ticks = 0u64;
+
+        let res: Result<(), Option<&str>> = reconnect_within_budget(
+            std::time::Duration::from_millis(60),
+            std::time::Duration::from_millis(15),
+            &stop,
+            || {
+                gap_ticks += 1;
+                let pts_ns = gap_ticks * 120_000_000;
+                let gap = filler.compute_gap_frames(pts_ns, written_frames);
+                written_frames += gap;
+            },
+            || Err("no capture device available"),
+        );
+
+        assert_eq!(res, Err(Some("no capture device available")));
+        assert!(gap_ticks >= 2);
+        // 断麦后继续按主时钟推进至 2.5s，静音补零总帧数与主时钟精确对齐（误差 <= 48 帧）
+        let target_pts_ns = 2_500_000_000u64;
+        written_frames += filler.compute_gap_frames(target_pts_ns, written_frames);
+        let expected = expected_frames_at_ns(target_pts_ns, 48_000);
+        assert!(written_frames.abs_diff(expected) <= 48);
     }
 }

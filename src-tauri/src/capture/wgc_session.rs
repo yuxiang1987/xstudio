@@ -32,20 +32,40 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
-use crate::capture::sources::{is_window_minimized, MIN_CAPTURE_HEIGHT, MIN_CAPTURE_WIDTH};
+use crate::capture::dpi::align_even_min_dimensions;
+use crate::capture::sources::{is_window_minimized, is_window_valid};
 use crate::clock::RecordingClock;
 use crate::commands::error::{AppError, AppErrorCode};
 
 const READY_QUEUE_CAPACITY: usize = 3;
 const FREE_POOL_CAPACITY: usize = 4;
 const WGC_INIT_TIMEOUT: Duration = Duration::from_secs(5);
+const WINDOW_STATE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 单窗口生命周期状态评估器（独立于 Win32 句柄，便于故障注入单元测试）：
+/// - 若目标窗口失效（`is_valid == false`）立即返回 `Closed`；
+/// - 若 `is_iconic` 发生翻转，原子更新 `minimized` 并返回 `Minimized` / `Restored`。
+pub fn poll_window_lifecycle(
+    is_valid: bool,
+    is_iconic: bool,
+    minimized: &AtomicBool,
+) -> Option<WgcSessionEvent> {
+    if !is_valid {
+        return Some(WgcSessionEvent::Closed);
+    }
+    if is_iconic {
+        if !minimized.swap(true, Ordering::AcqRel) {
+            return Some(WgcSessionEvent::Minimized);
+        }
+    } else if minimized.swap(false, Ordering::AcqRel) {
+        return Some(WgcSessionEvent::Restored);
+    }
+    None
+}
 
 /// 将采集宽高向下对齐到偶数，并钳制至不低于最小尺寸 `160x120`。
 pub fn align_capture_dimensions(width: u32, height: u32) -> (u32, u32) {
-    (
-        (width & !1).max(MIN_CAPTURE_WIDTH),
-        (height & !1).max(MIN_CAPTURE_HEIGHT),
-    )
+    align_even_min_dimensions(width, height)
 }
 
 /// 剥离 D3D11 `RowPitch` 行尾填充字节，从 `(crop_x, crop_y)` 起裁剪 `width × height` 紧凑 BGRA 像素写入 `dst`。
@@ -556,6 +576,8 @@ fn run_wgc_thread(
     let pool_for_cb = pool.clone();
     let device_for_cb = d3d_device.clone();
     let winrt_device_for_cb = SendDirect3DDevice(winrt_device.clone());
+    let minimized_for_cb = minimized.clone();
+    let event_tx_for_cb = event_tx.clone();
 
     let arrived_token = match frame_pool.FrameArrived(&TypedEventHandler::new(
         move |sender: Ref<'_, Direct3D11CaptureFramePool>, _| {
@@ -568,14 +590,19 @@ fn run_wgc_thread(
             let frame_instant = Instant::now();
 
             if let WgcTarget::Window(hwnd) = target {
-                if is_window_minimized(hwnd) {
-                    if !minimized.swap(true, Ordering::AcqRel) {
-                        let _ = event_tx.try_send(WgcSessionEvent::Minimized);
+                if let Some(ev) = poll_window_lifecycle(
+                    is_window_valid(hwnd),
+                    is_window_minimized(hwnd),
+                    &minimized_for_cb,
+                ) {
+                    let _ = event_tx_for_cb.try_send(ev);
+                    if matches!(ev, WgcSessionEvent::Minimized | WgcSessionEvent::Closed) {
+                        let _ = frame.Close();
+                        return Ok(());
                     }
+                } else if minimized_for_cb.load(Ordering::Acquire) {
                     let _ = frame.Close();
                     return Ok(());
-                } else if minimized.swap(false, Ordering::AcqRel) {
-                    let _ = event_tx.try_send(WgcSessionEvent::Restored);
                 }
             }
 
@@ -747,8 +774,29 @@ fn run_wgc_thread(
         height: aligned_h,
     }));
 
-    // 阻塞等待外部 stop() 或目标窗口 Closed 信号
-    let _ = stop_rx.recv();
+    // 阻塞等待外部 stop() 或目标窗口 Closed 信号；
+    // 单窗口录制时每 50ms 轮询一次 IsWindow / IsIconic，防止最小化暂停 FrameArrived 时漏检状态切换或销毁。
+    if let WgcTarget::Window(hwnd) = target {
+        loop {
+            match stop_rx.recv_timeout(WINDOW_STATE_POLL_INTERVAL) {
+                Ok(()) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    if let Some(ev) = poll_window_lifecycle(
+                        is_window_valid(hwnd),
+                        is_window_minimized(hwnd),
+                        &minimized,
+                    ) {
+                        let _ = event_tx.try_send(ev);
+                        if ev == WgcSessionEvent::Closed {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        let _ = stop_rx.recv();
+    }
 
     let _ = frame_pool.RemoveFrameArrived(arrived_token);
     let _ = item.RemoveClosed(closed_token);
@@ -850,5 +898,36 @@ mod tests {
 
         // 第 4 帧的缓冲已归还，可再次取出
         assert!(pool.try_acquire().is_some());
+    }
+
+    #[test]
+    fn window_lifecycle_emits_minimized_restored_and_closed_without_duplicates() {
+        let minimized = AtomicBool::new(false);
+
+        // 正常可见窗口不触发事件
+        assert_eq!(poll_window_lifecycle(true, false, &minimized), None);
+        assert!(!minimized.load(Ordering::Acquire));
+
+        // 窗口最小化：首次触发 Minimized，持续最小化期间不再重复发射，保持静态补帧状态
+        assert_eq!(
+            poll_window_lifecycle(true, true, &minimized),
+            Some(WgcSessionEvent::Minimized)
+        );
+        assert!(minimized.load(Ordering::Acquire));
+        assert_eq!(poll_window_lifecycle(true, true, &minimized), None);
+
+        // 窗口恢复：触发 Restored，恢复实时画面采集
+        assert_eq!(
+            poll_window_lifecycle(true, false, &minimized),
+            Some(WgcSessionEvent::Restored)
+        );
+        assert!(!minimized.load(Ordering::Acquire));
+        assert_eq!(poll_window_lifecycle(true, false, &minimized), None);
+
+        // 目标窗口销毁（IsWindow == false）：立即触发 Closed 进入安全停录封包
+        assert_eq!(
+            poll_window_lifecycle(false, false, &minimized),
+            Some(WgcSessionEvent::Closed)
+        );
     }
 }

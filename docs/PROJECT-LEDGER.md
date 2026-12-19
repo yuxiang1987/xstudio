@@ -1,13 +1,13 @@
 # XStudio 项目研发台账（Project Ledger）
 
-最后更新时间 2026-12-18T15:00:08+08:00
+最后更新时间 2026-12-19T20:22:05+08:00
 唯一数据源 `docs/project-ledger.json`（请通过 `.agents/skills/project-ledger-tracker/scripts/ledger.mjs` 更新，勿手工改表导致不同步）
 
 ## 1. 总体进度与当前位置
 
-- 总体任务进度 `[█████████████░░░░░░░]` 64.5%（已验收 20 / 共 31 项，进行中 0 项）
-- 当前所处阶段 `P4 性能与体验优化期`（已完成 3 / 4 项，状态为进行中）
-- 下一推荐任务 `P4-T4` 校准 840x600 最小窗口与 1080p@150% DPI 响应式防裁切规则、5 类禁动画红线及减少动态效果降级（执行角色 `timeline-workbench-engineer`，收口总监 `product-design-director`）
+- 总体任务进度 `[███████████████░░░░░]` 77.4%（已验收 24 / 共 31 项，进行中 0 项）
+- 当前所处阶段 `P6 量化质检与准出验收期`（已完成 0 / 4 项，状态为进行中）
+- 下一推荐任务 `P6-T1` 编写并全绿跑通 Rust 与 TypeScript 6 套核心自动化单元测试套件（执行角色 `test-media-qa-engineer`，收口总监 `qa-release-director`）
 
 ## 2. 八大阶段验收状态总览
 
@@ -17,9 +17,9 @@
 | `P1` | MVP 核心闭环期 | 指定核心阶段 | 第 1-2 周 (D4 - D10) | 4 / 4 | 已验收 | `technical-director`, `frontend-editor-director` | 2026-12-17T21:02:09+08:00 |
 | `P2` | Demo 演示与手感校准期 | 指定核心阶段 | 第 3 周初 (D11 - D12) | 3 / 3 | 已验收 | `product-design-director` | 2026-12-17T23:38:23+08:00 |
 | `P3` | 增量功能补齐期 | 指定核心阶段 | 第 3-4 周 (D13 - D20) | 5 / 5 | 已验收 | `product-design-director`, `technical-director`, `frontend-editor-director` | 2026-12-18T14:13:44+08:00 |
-| `P4` | 性能与体验优化期 (当前阶段) | 指定核心阶段 | 第 5 周 (D21 - D25) | 3 / 4 | 进行中 | `frontend-editor-director`, `technical-director` | 待验收 |
-| `P5` | 异常容错与高分屏加固期 | PM 护航阶段 | 第 6 周前半 (D26 - D28) | 0 / 3 | 待启动 | `technical-director`, `qa-release-director` | 待验收 |
-| `P6` | 量化质检与准出验收期 | 指定核心阶段 | 第 6 周后半 - 第 7 周初 (D29 - D32) | 0 / 4 | 待启动 | `qa-release-director` | 待验收 |
+| `P4` | 性能与体验优化期 | 指定核心阶段 | 第 5 周 (D21 - D25) | 4 / 4 | 已验收 | `frontend-editor-director`, `technical-director` | 2026-12-19T10:47:23+08:00 |
+| `P5` | 异常容错与高分屏加固期 | PM 护航阶段 | 第 6 周前半 (D26 - D28) | 3 / 3 | 已验收 | `technical-director`, `qa-release-director` | 2026-12-19T20:22:05+08:00 |
+| `P6` | 量化质检与准出验收期 (当前阶段) | 指定核心阶段 | 第 6 周后半 - 第 7 周初 (D29 - D32) | 0 / 4 | 进行中 | `qa-release-director` | 待验收 |
 | `P7` | Sidecar 打包与纯净发布期 | PM 护航阶段 | 第 7 周后半 (D33 - D35) | 0 / 3 | 待启动 | `qa-release-director` | 待验收 |
 
 ## 3. 全量任务追踪明细表
@@ -46,10 +46,10 @@
 | `P4-T1` | `P4` | 升级离线导出为专用 exportWorker.ts + 流式源帧供给 + 127.0.0.1 一次性令牌回环二进制流 | `P3-T2`, `P3-T4` | 是 | `canvas-motion-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-18T14:32:28+08:00] bun run typecheck(0, 1647ms); bun test(0, 49/49, 8 files); bun run build(0, 892ms); cargo check(0, 1.04s, 0 new warnings); cargo test --lib(0, 71/71, 5.06s). 4K 60FPS real sample(20261217_143435.xstudio, 120 frames/2.0s, dual-track audio+ducking, libx264, 25ms sampling): ffprobe video h264 3840x2160 yuv420p 60/1 nb_frames=120 duration=2.000000 bit_rate=724936, audio aac 48000 duration=1.877333 bit_rate=157015; Rust xstudio_lib PeakWorkingSet64=109,268,992 B (104.21 MiB, Private=96.81 MiB, <=150MB); Bun simulated Worker WorkingSet64=231,714,816 B (220.98 MiB); FFmpeg libx264 4K60 single=3,676,499,968 B (3,506.18 MiB), sum(2 procs)=4,752,859,136 B (4,532.68 MiB). Note: total pipeline including WebView2/Worker runtime and libx264 exceeds 150MB; 150MB target verified on XStudio Rust export process bounded pool. Cancel benchmark(600 frames, cancel after 15 frames): 61ms (down from 2140ms via parallel kill_child_nowait), REMAINING_FFMPEG=0, REMAINING_PARTS=0. Real WebView2 4K 60FPS UI zero-jank, VideoFrame rendering compatibility, and WebView2 process memory remain pending owner local GUI verification. B1 (unauthenticated/0-byte reset poisoning) fixed and approved by technical-director. |
 | `P4-T2` | `P4` | 实装 60 FPS 播放零 React 重渲染隔离、<video> Seeking 合并、流式 WebAudio 同源 Ducking 与双槽缓存 | `P3-T2`, `P3-T3` | 否 | `canvas-motion-engineer` | `frontend-editor-director` | 已验收 | [frontend-editor-director 验收通过 @ 2026-12-18T14:43:54+08:00] bun run typecheck exit 0 (tsc --noEmit); bun test exit 0 (58 pass, 0 fail across 10 files in 160ms); bun run build exit 0 (built in 832ms). Added PlaybackController (src/renderer/playbackController.ts) with seeking coalescing and PreviewAudioMixer (src/renderer/previewAudioMixer.ts) with dual-stream WebAudio pre-fader sidechain ducking (threshold 0.0178/-35dBFS, 4:1, 60ms/350ms, max -12dB, -1.0 dBTP limiter, ANALYSER_FFT_SIZE=1024), wired into src/windows/EditorMainWindow.tsx with unified audioSessionKey and dispose track reset. Reused existing BoundedLruCache(2) and 0.05 smoothness quantization in src/core/pointerTrack.ts. Pending manual GUI verification on real WebView2 for 30-min 60 FPS playback and dual-track audio listening. |
 | `P4-T3` | `P4` | 实装波纹删除切口 ±90ms 光标五次多项式平滑桥接与片段内涟漪严格隔离 | `P3-T2`, `P3-T3` | 否 | `canvas-motion-engineer` | `frontend-editor-director` | 已验收 | [frontend-editor-director 验收通过 @ 2026-12-18T15:00:08+08:00] frontend-editor-director 只读收口审查通过；bun run typecheck (exit 0, tsc --noEmit)；bun test src/core/pointerTrack.test.ts (exit 0, 14 pass, 0 fail)；bun test (exit 0, 64 pass, 0 fail across 10 files)；bun run build (exit 0, built in 907ms)。 |
-| `P4-T4` | `P4` | 校准 840x600 最小窗口与 1080p@150% DPI 响应式防裁切规则、5 类禁动画红线及减少动态效果降级 | `P3-T3` | 否 | `timeline-workbench-engineer` | `product-design-director` | 待启动 | 待提交 |
-| `P5-T1` | `P5` | 实装并故障测试磁盘 <500MB 开录拦截、<200MB 自动停录封包、导出文件锁预检与残余临时文件清理 | `P4-T1` | 是 | `windows-capture-engineer` | `qa-release-director` | 待启动 | 待提交 |
-| `P5-T2` | `P5` | 实装并故障测试被录窗口最小化/关闭自愈、音频外设热拔插 500ms 重连、硬编前 5 帧降级回退与托盘兜底 | `P3-T1`, `P4-T1` | 是 | `audio-media-engineer` | `technical-director` | 待启动 | 待提交 |
-| `P5-T3` | `P5` | 在主屏与负坐标副屏组合 100%/125%/150%/200% 异构 DPI 环境下联调校准选区与光标精度 | `P3-T1`, `P4-T4` | 否 | `windows-capture-engineer` | `technical-director` | 待启动 | 待提交 |
+| `P4-T4` | `P4` | 校准 840x600 最小窗口与 1080p@150% DPI 响应式防裁切规则、5 类禁动画红线及减少动态效果降级 | `P3-T3` | 否 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-19T10:47:23+08:00] bun run typecheck (tsc --noEmit exit 0); bun test (65 pass, 0 fail, 656 expect() calls across 10 files, exit 0); bun run build (vite build 62 modules transformed, exit 0); product-design-director independent read-only review passed against UI-DESIGN-SPEC.md:602-707 & PRD.md:225,238,242 |
+| `P5-T1` | `P5` | 实装并故障测试磁盘 <500MB 开录拦截、<200MB 自动停录封包、导出文件锁预检与残余临时文件清理 | `P4-T1` | 是 | `windows-capture-engineer` | `qa-release-director` | 已验收 | [qa-release-director 验收通过 @ 2026-12-19T13:13:10+08:00] Win32 GetDiskFreeSpaceExW 500MB 开录拦截与 3s Condvar 守护 200MB 自动停录封包(stopReason=lowDiskSpace)、导出与原片保存无损文件锁预检(OutputFileLocked)及启动/载入期残余临时文件清理已实装并通过故障注入测试；实测 cargo check (exit 0), cargo test --lib (79 passed, 0 failed), bun run typecheck (exit 0), bun test (65 passed, 0 failed), bun run build (exit 0)，qa-release-director 独立复核签发准予交付 |
+| `P5-T2` | `P5` | 实装并故障测试被录窗口最小化/关闭自愈、音频外设热拔插 500ms 重连、硬编前 5 帧降级回退与托盘兜底 | `P3-T1`, `P4-T1` | 是 | `audio-media-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-19T14:59:34+08:00] cargo check exit 0 (0 new warnings); cargo test --lib 86 passed 0 failed (incl. window lifecycle, stealth tray fallback, WASAPI 500ms reconnect/silence fill, capture & export 5-frame fallback); bun run typecheck exit 0; bun test 65 passed 0 failed; bun run build exit 0 (1.13s); technical-director read-only review PASS |
+| `P5-T3` | `P5` | 在主屏与负坐标副屏组合 100%/125%/150%/200% 异构 DPI 环境下联调校准选区与光标精度 | `P3-T1`, `P4-T4` | 否 | `windows-capture-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-19T20:22:05+08:00] cargo check exit 0; cargo test --lib exit 0 (92 passed, 0 failed, 含 dpi.rs 5档DPI/12组奇偶边界/负坐标副屏单测与 cursor_probe.rs 负坐标单测); bun run typecheck exit 0; bun test exit 0 (67 passed across 11 files, 含 displayFormat.test.ts); bun run build exit 0; technical-director 只读审查通过。注：本机检出双屏(DISPLAY1 2560x1440 主屏 + DISPLAY2 1920x1080 左侧负坐标副屏)，自动化单测已覆盖异构DPI与负坐标逻辑，真机双屏洋红/纯绿/纯红靶标肉眼核验待主人复核。 |
 | `P6-T1` | `P6` | 编写并全绿跑通 Rust 与 TypeScript 6 套核心自动化单元测试套件 | `P5-T1`, `P5-T2`, `P5-T3` | 是 | `test-media-qa-engineer` | `qa-release-director` | 待启动 | 待提交 |
 | `P6-T2` | `P6` | 执行视听打板 <40ms 音画同步真值测量与 ffprobe 容器/编码/Ducking 自动化断言 | `P6-T1` | 是 | `test-media-qa-engineer` | `qa-release-director` | 待启动 | 待提交 |
 | `P6-T3` | `P6` | 执行 125%/150%/200% DPI 洋红/纯绿/纯红像素靶标零越界与纯色背景防隐身色差断言 | `P6-T1` | 否 | `test-media-qa-engineer` | `qa-release-director` | 待启动 | 待提交 |

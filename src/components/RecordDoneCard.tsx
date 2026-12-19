@@ -47,6 +47,18 @@ export function RecordDoneCard({
         </button>
       </div>
 
+      {summary.stopReason === 'lowDiskSpace' ? (
+        <div className="recorder-hotkey-warn" role="status">
+          目标分区剩余磁盘空间低于 200 MB，已自动停止录制并安全封包保存已录制内容，请及时释放磁盘空间。
+        </div>
+      ) : null}
+
+      {summary.stopReason === 'targetClosed' ? (
+        <div className="recorder-hotkey-warn" role="status">
+          目标窗口已关闭，已自动停止录制并安全封包保存已录制内容。
+        </div>
+      ) : null}
+
       <div className="recorder-done-grid">
         <div className="recorder-done-stat">
           <span className="recorder-done-label">总时长</span>

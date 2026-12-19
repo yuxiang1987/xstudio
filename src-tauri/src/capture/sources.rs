@@ -5,7 +5,8 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFOEXW,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -148,6 +149,35 @@ pub fn find_monitor_for_selector(monitor_id: Option<&str>) -> Option<DisplayInfo
         .find(|entry| entry.info.is_primary)
         .or_else(|| entries.first())
         .map(|entry| entry.info.clone())
+}
+
+/// 根据目标窗口句柄解析其所属的单个物理显示器与真实物理边界矩形（过滤无效/最小化窗口）。
+pub fn find_monitor_for_window(hwnd: u64) -> Option<(DisplayInfo, PhysicalRect)> {
+    if !is_window_valid(hwnd) || is_window_minimized(hwnd) {
+        return None;
+    }
+    let win_rect = get_window_physical_rect(hwnd)?;
+    let entries = enumerate_monitor_entries();
+    if entries.is_empty() {
+        return None;
+    }
+    // SAFETY: 已在上方校验 is_window_valid(hwnd)。
+    let hmon = unsafe { MonitorFromWindow(u64_to_hwnd(hwnd), MONITOR_DEFAULTTONEAREST) };
+    let target_handle = hmon.0 as isize;
+    if let Some(entry) = entries.iter().find(|entry| entry.handle == target_handle) {
+        return Some((entry.info.clone(), win_rect));
+    }
+
+    // 回退：按窗口与显示器的最大物理交集面积匹配单屏
+    entries
+        .into_iter()
+        .max_by_key(|entry| {
+            let r = entry.info.rc_monitor;
+            let iw = (win_rect.right.min(r.right) as i64 - win_rect.left.max(r.left) as i64).max(0);
+            let ih = (win_rect.bottom.min(r.bottom) as i64 - win_rect.top.max(r.top) as i64).max(0);
+            iw * ih
+        })
+        .map(|entry| (entry.info, win_rect))
 }
 
 #[allow(dead_code)] // 供 P1-T2 与 P3-T1 复用

@@ -10,9 +10,36 @@ pub const RECORDER_ISLAND_LABEL: &str = "recorder-island";
 pub const REGION_SELECTOR_LABEL: &str = "region-selector";
 pub const WDA_EXCLUDEFROMCAPTURE_RAW: u32 = 0x0000_0011;
 
-const TRAY_ID: &str = "xstudio-stealth-fallback";
+pub const TRAY_ID: &str = "xstudio-stealth-fallback";
+const MENU_STOP_RECORDING_ID: &str = "stop-recording";
 const MENU_TOGGLE_ISLAND_ID: &str = "toggle-recorder-island";
 const MENU_QUIT_ID: &str = "quit-app";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StealthRecordingAction {
+    KeepFloatingVisible,
+    HideFloatingAndUseTray,
+}
+
+/// 依据隐身回读校验结果与当前录制阶段决定是否必须隐藏悬浮窗并启用托盘兜底。
+pub fn evaluate_stealth_recording_policy(
+    stealth: StealthState,
+    entering_recording: bool,
+) -> StealthRecordingAction {
+    if entering_recording && !stealth.is_all_verified() {
+        StealthRecordingAction::HideFloatingAndUseTray
+    } else {
+        StealthRecordingAction::KeepFloatingVisible
+    }
+}
+
+/// 判定系统托盘“停止录制”菜单项在当前阶段是否应触发安全停录。
+pub fn should_tray_stop_recording(phase: crate::clock::RecorderPhase) -> bool {
+    matches!(
+        phase,
+        crate::clock::RecorderPhase::Recording | crate::clock::RecorderPhase::Paused
+    )
+}
 
 /// 记录悬浮窗口在启动阶段的防录制隐身回读校验结果（`stealth_verified`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -86,17 +113,47 @@ pub fn hide_floating_windows_if_unverified(app: &AppHandle, state: &StealthState
     }
 }
 
-/// 仅在隐身回读校验失败时创建最小系统托盘降级入口（显示/隐藏控制条与退出）。
+/// 仅在隐身回读校验失败时创建最小系统托盘降级入口（停止录制、显示/隐藏控制条与退出）。
+/// 若托盘已创建则幂等返回 `Ok(())`。
 pub fn init_fallback_tray(app: &AppHandle) -> Result<(), tauri::Error> {
+    if app.tray_by_id(TRAY_ID).is_some() {
+        return Ok(());
+    }
+
+    let stop_item = MenuItem::with_id(
+        app,
+        MENU_STOP_RECORDING_ID,
+        "停止录制 (Ctrl+Alt+R)",
+        true,
+        None::<&str>,
+    )?;
     let toggle_item =
         MenuItem::with_id(app, MENU_TOGGLE_ISLAND_ID, "显示/隐藏控制条", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&toggle_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&stop_item, &toggle_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("XStudio（防录制隐身已降级至托盘）")
         .menu(&menu)
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
+            MENU_STOP_RECORDING_ID => {
+                if let Some(manager) =
+                    app_handle.try_state::<crate::commands::capture_cmd::RecordingManager>()
+                {
+                    if should_tray_stop_recording(manager.clock().phase()) {
+                        let manager_clone = manager.inner().clone();
+                        let app_clone = app_handle.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("xstudio-tray-stop".into())
+                            .spawn(move || {
+                                let _ = manager_clone.finish_recording(
+                                    &app_clone,
+                                    crate::project::schema::StopTrigger::Hotkey,
+                                );
+                            });
+                    }
+                }
+            }
             MENU_TOGGLE_ISLAND_ID => {
                 if let Some(window) = app_handle.get_webview_window(RECORDER_ISLAND_LABEL) {
                     if window.is_visible().unwrap_or(false) {
@@ -142,5 +199,33 @@ mod tests {
     #[test]
     fn apply_and_verify_returns_false_for_null_hwnd() {
         assert!(!apply_and_verify_exclude_from_capture(HWND(std::ptr::null_mut())));
+    }
+
+    #[test]
+    fn stealth_unverified_policy_hides_floating_and_allows_tray_stop_during_recording() {
+        use crate::clock::RecorderPhase;
+
+        assert_eq!(
+            evaluate_stealth_recording_policy(StealthState::new(false, true), true),
+            StealthRecordingAction::HideFloatingAndUseTray
+        );
+        assert_eq!(
+            evaluate_stealth_recording_policy(StealthState::new(true, false), true),
+            StealthRecordingAction::HideFloatingAndUseTray
+        );
+        assert_eq!(
+            evaluate_stealth_recording_policy(StealthState::new(true, true), true),
+            StealthRecordingAction::KeepFloatingVisible
+        );
+        assert_eq!(
+            evaluate_stealth_recording_policy(StealthState::new(false, false), false),
+            StealthRecordingAction::KeepFloatingVisible
+        );
+
+        assert!(should_tray_stop_recording(RecorderPhase::Recording));
+        assert!(should_tray_stop_recording(RecorderPhase::Paused));
+        assert!(!should_tray_stop_recording(RecorderPhase::Idle));
+        assert!(!should_tray_stop_recording(RecorderPhase::Countdown));
+        assert!(!should_tray_stop_recording(RecorderPhase::Stopped));
     }
 }

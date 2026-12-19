@@ -210,36 +210,23 @@ export interface CanvasParameterPillProps {
 }
 
 export function CanvasParameterPill({ pill, stageHeight }: CanvasParameterPillProps) {
-  const [rendered, setRendered] = useState<CanvasPillState | null>(pill);
-
-  useEffect(() => {
-    if (pill) {
-      setRendered(pill);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setRendered(null);
-    }, 100);
-    return () => window.clearTimeout(timer);
-  }, [pill]);
-
-  if (!rendered) {
+  if (!pill) {
     return null;
   }
 
   const placeBottom =
-    rendered.objectY !== undefined && rendered.objectY < 0.25 && stageHeight > 120;
+    pill.objectY !== undefined && pill.objectY < 0.25 && stageHeight > 120;
 
   return (
     <div
       className="canvas-param-pill"
-      data-visible={pill !== null}
+      data-visible="true"
       data-position={placeBottom ? 'bottom' : 'top'}
       role="status"
       aria-live="polite"
     >
-      <span className="canvas-param-pill-label">{rendered.label}</span>
-      <span className="canvas-param-pill-value font-mono">{rendered.value}</span>
+      <span className="canvas-param-pill-label">{pill.label}</span>
+      <span className="canvas-param-pill-value font-mono">{pill.value}</span>
     </div>
   );
 }

@@ -132,6 +132,26 @@ impl SpawnedEncoder {
         }
     }
 
+    fn has_exited_with_error(&mut self) -> Option<String> {
+        let child = self.child.as_mut()?;
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() => Some(format!(
+                "FFmpeg 实时编码进程提前异常退出 ({}): {:?}",
+                self.encoder_name,
+                status.code()
+            )),
+            Ok(Some(_)) => Some(format!(
+                "FFmpeg 实时编码进程意外提前结束 ({})",
+                self.encoder_name
+            )),
+            Err(err) => Some(format!(
+                "查询 FFmpeg 实时编码进程状态失败 ({}): {err}",
+                self.encoder_name
+            )),
+            Ok(None) => None,
+        }
+    }
+
     fn finish(mut self) -> Result<(), String> {
         let flush_res = self
             .stdin
@@ -162,6 +182,165 @@ impl SpawnedEncoder {
 impl Drop for SpawnedEncoder {
     fn drop(&mut self) {
         self.terminate_inner();
+    }
+}
+
+trait RealtimeEncoderSink {
+    fn encoder_name(&self) -> &str;
+    fn write_frame(&mut self, frame_bytes: &[u8]) -> Result<(), String>;
+    fn finish_boxed(self: Box<Self>) -> Result<(), String>;
+    fn kill_and_wait_boxed(self: Box<Self>);
+}
+
+impl RealtimeEncoderSink for SpawnedEncoder {
+    fn encoder_name(&self) -> &str {
+        &self.encoder_name
+    }
+
+    fn write_frame(&mut self, frame_bytes: &[u8]) -> Result<(), String> {
+        if let Some(err) = self.has_exited_with_error() {
+            return Err(err);
+        }
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| format!("FFmpeg stdin 不可用 ({})", self.encoder_name))?;
+        stdin
+            .write_all(frame_bytes)
+            .map_err(|err| format!("写入 FFmpeg 视频帧失败 ({}): {err}", self.encoder_name))?;
+        if let Some(err) = self.has_exited_with_error() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn finish_boxed(self: Box<Self>) -> Result<(), String> {
+        (*self).finish()
+    }
+
+    fn kill_and_wait_boxed(self: Box<Self>) {
+        (*self).kill_and_wait();
+    }
+}
+
+struct EarlyFallbackWriter<F> {
+    fallback_chain: Vec<String>,
+    encoder_idx: usize,
+    active_sink: Option<Box<dyn RealtimeEncoderSink>>,
+    early_cache: Vec<Vec<u8>>,
+    written_frames: u64,
+    spawn_fn: F,
+}
+
+impl<F> EarlyFallbackWriter<F>
+where
+    F: FnMut(&str) -> Result<Box<dyn RealtimeEncoderSink>, String>,
+{
+    fn new(
+        fallback_chain: Vec<String>,
+        encoder_idx: usize,
+        initial_sink: Box<dyn RealtimeEncoderSink>,
+        spawn_fn: F,
+    ) -> Self {
+        Self {
+            fallback_chain,
+            encoder_idx,
+            active_sink: Some(initial_sink),
+            early_cache: Vec::with_capacity(EARLY_FALLBACK_FRAME_LIMIT as usize),
+            written_frames: 0,
+            spawn_fn,
+        }
+    }
+
+    fn write_one_frame(&mut self, frame_bytes: &[u8]) -> Result<(), String> {
+        let write_res = match self.active_sink.as_mut() {
+            Some(sink) => sink.write_frame(frame_bytes),
+            None => Err("编码器实例不可用".into()),
+        };
+
+        if write_res.is_ok() {
+            if self.written_frames < EARLY_FALLBACK_FRAME_LIMIT {
+                self.early_cache.push(frame_bytes.to_vec());
+            }
+            self.written_frames += 1;
+            if self.written_frames >= EARLY_FALLBACK_FRAME_LIMIT && !self.early_cache.is_empty() {
+                self.early_cache.clear();
+                self.early_cache.shrink_to_fit();
+            }
+            return Ok(());
+        }
+
+        // 前 5 帧失败自动沿回退链切换编码器：先终止旧进程释放 Windows 文件锁，再启动新进程重放。
+        if self.written_frames < EARLY_FALLBACK_FRAME_LIMIT {
+            if let Some(old) = self.active_sink.take() {
+                old.kill_and_wait_boxed();
+            }
+            while self.encoder_idx + 1 < self.fallback_chain.len() {
+                self.encoder_idx += 1;
+                let next_name = self.fallback_chain[self.encoder_idx].clone();
+                let mut candidate = match (self.spawn_fn)(&next_name) {
+                    Ok(proc) => proc,
+                    Err(_) => continue,
+                };
+
+                let mut replay_ok = true;
+                for cached in self.early_cache.iter() {
+                    if candidate.write_frame(cached).is_err() {
+                        replay_ok = false;
+                        break;
+                    }
+                }
+                if replay_ok && candidate.write_frame(frame_bytes).is_err() {
+                    replay_ok = false;
+                }
+
+                if replay_ok {
+                    self.active_sink = Some(candidate);
+                    self.early_cache.push(frame_bytes.to_vec());
+                    self.written_frames += 1;
+                    if self.written_frames >= EARLY_FALLBACK_FRAME_LIMIT {
+                        self.early_cache.clear();
+                        self.early_cache.shrink_to_fit();
+                    }
+                    return Ok(());
+                }
+                candidate.kill_and_wait_boxed();
+            }
+        }
+
+        let name = self
+            .active_sink
+            .as_ref()
+            .map(|e| e.encoder_name())
+            .unwrap_or("none");
+        Err(format!("写入 FFmpeg 视频帧失败 ({name})"))
+    }
+
+    fn written_frames(&self) -> u64 {
+        self.written_frames
+    }
+
+    #[cfg(test)]
+    fn active_encoder_name(&self) -> Option<&str> {
+        self.active_sink.as_deref().map(RealtimeEncoderSink::encoder_name)
+    }
+
+    #[cfg(test)]
+    fn early_cache_len(&self) -> usize {
+        self.early_cache.len()
+    }
+
+    fn kill_and_wait(mut self) {
+        if let Some(sink) = self.active_sink.take() {
+            sink.kill_and_wait_boxed();
+        }
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        if let Some(sink) = self.active_sink.take() {
+            sink.finish_boxed()?;
+        }
+        Ok(())
     }
 }
 
@@ -330,7 +509,7 @@ fn run_cfr_feed_loop(
     ffmpeg_bin: PathBuf,
     config: RealtimeEncoderConfig,
     fallback_chain: Vec<String>,
-    mut encoder_idx: usize,
+    encoder_idx: usize,
     active_encoder: SpawnedEncoder,
     frame_rx: Receiver<CapturedFrame>,
     recycle_tx: Sender<Vec<u8>>,
@@ -338,91 +517,25 @@ fn run_cfr_feed_loop(
     stop_flag: Arc<AtomicBool>,
     final_duration_ns: Arc<AtomicU64>,
 ) -> Result<u64, String> {
-    let mut active_encoder: Option<SpawnedEncoder> = Some(active_encoder);
     let expected_frame_bytes = (config.width as usize)
         .saturating_mul(config.height as usize)
         .saturating_mul(4);
     let mut last_frame_buf: Vec<u8> = Vec::new();
-    let mut early_cache: Vec<Vec<u8>> = Vec::with_capacity(EARLY_FALLBACK_FRAME_LIMIT as usize);
-    let mut written_video_frames: u64 = 0;
+    let width = config.width;
+    let height = config.height;
+    let fps = config.fps;
+    let output_path = config.output_path.clone();
 
-    let write_one_frame = |frame_bytes: &[u8],
-                           written: &mut u64,
-                           cache: &mut Vec<Vec<u8>>,
-                           enc_idx: &mut usize,
-                           encoder_slot: &mut Option<SpawnedEncoder>|
-     -> Result<(), String> {
-        let write_ok = encoder_slot
-            .as_mut()
-            .and_then(|enc| enc.stdin.as_mut())
-            .is_some_and(|stdin| stdin.write_all(frame_bytes).is_ok());
-
-        if write_ok {
-            if *written < EARLY_FALLBACK_FRAME_LIMIT {
-                cache.push(frame_bytes.to_vec());
-            }
-            *written += 1;
-            if *written >= EARLY_FALLBACK_FRAME_LIMIT && !cache.is_empty() {
-                cache.clear();
-                cache.shrink_to_fit();
-            }
-            return Ok(());
-        }
-
-        // 前 5 帧失败自动沿回退链切换编码器：先终止旧进程释放 Windows 文件锁，再启动新进程重放
-        if *written < EARLY_FALLBACK_FRAME_LIMIT {
-            if let Some(old) = encoder_slot.take() {
-                old.kill_and_wait();
-            }
-            while *enc_idx + 1 < fallback_chain.len() {
-                *enc_idx += 1;
-                let next_name = &fallback_chain[*enc_idx];
-                let mut candidate = match spawn_encoder_process(
-                    &ffmpeg_bin,
-                    config.width,
-                    config.height,
-                    config.fps,
-                    next_name,
-                    &config.output_path,
-                ) {
-                    Ok(proc) => proc,
-                    Err(_) => continue,
-                };
-
-                let mut replay_ok = true;
-                if let Some(stdin) = candidate.stdin.as_mut() {
-                    for cached in cache.iter() {
-                        if stdin.write_all(cached).is_err() {
-                            replay_ok = false;
-                            break;
-                        }
-                    }
-                    if replay_ok && stdin.write_all(frame_bytes).is_err() {
-                        replay_ok = false;
-                    }
-                } else {
-                    replay_ok = false;
-                }
-
-                if replay_ok {
-                    *encoder_slot = Some(candidate);
-                    cache.push(frame_bytes.to_vec());
-                    *written += 1;
-                    if *written >= EARLY_FALLBACK_FRAME_LIMIT {
-                        cache.clear();
-                        cache.shrink_to_fit();
-                    }
-                    return Ok(());
-                }
-                candidate.kill_and_wait();
-            }
-        }
-        let name = encoder_slot
-            .as_ref()
-            .map(|e| e.encoder_name.as_str())
-            .unwrap_or("none");
-        Err(format!("写入 FFmpeg 视频帧失败 ({name})"))
-    };
+    let mut writer = EarlyFallbackWriter::new(
+        fallback_chain,
+        encoder_idx,
+        Box::new(active_encoder),
+        move |next_name| {
+            let _ = std::fs::remove_file(&output_path);
+            let proc = spawn_encoder_process(&ffmpeg_bin, width, height, fps, next_name, &output_path)?;
+            Ok(Box::new(proc) as Box<dyn RealtimeEncoderSink>)
+        },
+    );
 
     loop {
         // 非阻塞抽干队列，仅保留尺寸匹配的最新帧并立即归还旧槽位
@@ -444,14 +557,8 @@ fn run_cfr_feed_loop(
         if !last_frame_buf.is_empty() {
             if let Some(pts_ns) = clock.sample_pts_ns(Instant::now()) {
                 let target_frames = target_video_frames(pts_ns, config.fps);
-                while written_video_frames < target_frames {
-                    write_one_frame(
-                        &last_frame_buf,
-                        &mut written_video_frames,
-                        &mut early_cache,
-                        &mut encoder_idx,
-                        &mut active_encoder,
-                    )?;
+                while writer.written_frames() < target_frames {
+                    writer.write_one_frame(&last_frame_buf)?;
                     wrote_any = true;
                 }
             }
@@ -470,29 +577,20 @@ fn run_cfr_feed_loop(
     let final_ns = final_duration_ns.load(Ordering::Acquire);
     if !last_frame_buf.is_empty() {
         let target_frames = target_video_frames(final_ns, config.fps).max(1);
-        while written_video_frames < target_frames {
-            write_one_frame(
-                &last_frame_buf,
-                &mut written_video_frames,
-                &mut early_cache,
-                &mut encoder_idx,
-                &mut active_encoder,
-            )?;
+        while writer.written_frames() < target_frames {
+            writer.write_one_frame(&last_frame_buf)?;
         }
         let _ = recycle_tx.try_send(last_frame_buf);
     }
 
+    let written_video_frames = writer.written_frames();
     if written_video_frames == 0 {
-        if let Some(enc) = active_encoder.take() {
-            enc.kill_and_wait();
-        }
+        writer.kill_and_wait();
         let _ = std::fs::remove_file(&config.output_path);
         return Ok(0);
     }
 
-    if let Some(enc) = active_encoder.take() {
-        enc.finish()?;
-    }
+    writer.finish()?;
     Ok(written_video_frames)
 }
 
@@ -528,5 +626,94 @@ mod tests {
             realtime_encoder_args("libx264"),
             &["-preset", "ultrafast", "-crf", "18", "-g", "30"]
         );
+    }
+
+    #[test]
+    fn early_fallback_writer_replays_cached_frames_on_frame3_failure_and_releases_cache_after_5() {
+        use parking_lot::Mutex;
+
+        struct MockRealtimeSink {
+            name: String,
+            fail_on_write_index: Option<usize>,
+            writes: usize,
+            recorded: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+            killed: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl RealtimeEncoderSink for MockRealtimeSink {
+            fn encoder_name(&self) -> &str {
+                &self.name
+            }
+
+            fn write_frame(&mut self, frame_bytes: &[u8]) -> Result<(), String> {
+                let idx = self.writes;
+                self.writes += 1;
+                if self.fail_on_write_index == Some(idx) {
+                    return Err(format!("injected failure on {} frame {}", self.name, idx));
+                }
+                self.recorded
+                    .lock()
+                    .push((self.name.clone(), frame_bytes.to_vec()));
+                Ok(())
+            }
+
+            fn finish_boxed(self: Box<Self>) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn kill_and_wait_boxed(self: Box<Self>) {
+                self.killed.lock().push(self.name.clone());
+            }
+        }
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let initial = Box::new(MockRealtimeSink {
+            name: "h264_nvenc".into(),
+            fail_on_write_index: Some(2), // 第 3 帧（0-based index 2）触发硬编失败
+            writes: 0,
+            recorded: recorded.clone(),
+            killed: killed.clone(),
+        });
+
+        let rec_clone = recorded.clone();
+        let kill_clone = killed.clone();
+        let mut writer = EarlyFallbackWriter::new(
+            vec!["h264_nvenc".into(), "h264_qsv".into(), "libx264".into()],
+            0,
+            initial,
+            move |next_name| {
+                if next_name == "h264_qsv" {
+                    return Err("qsv init failed".into());
+                }
+                Ok(Box::new(MockRealtimeSink {
+                    name: next_name.to_string(),
+                    fail_on_write_index: Some(5), // 第 6 帧后失败，验证不触发重跑
+                    writes: 0,
+                    recorded: rec_clone.clone(),
+                    killed: kill_clone.clone(),
+                }) as Box<dyn RealtimeEncoderSink>)
+            },
+        );
+
+        for i in 0u8..5 {
+            writer.write_one_frame(&[i; 4]).unwrap();
+        }
+        assert_eq!(writer.active_encoder_name(), Some("libx264"));
+        assert_eq!(writer.written_frames(), 5);
+        assert_eq!(writer.early_cache_len(), 0, "第 5 帧后必须立即释放早帧缓存");
+        assert_eq!(*killed.lock(), vec!["h264_nvenc".to_string()]);
+
+        // 验证 libx264 从第 0 帧完整按序重放并续写至第 5 帧
+        let sw_frames: Vec<u8> = recorded
+            .lock()
+            .iter()
+            .filter(|(enc, _)| enc == "libx264")
+            .map(|(_, data)| data[0])
+            .collect();
+        assert_eq!(sw_frames, vec![0, 1, 2, 3, 4]);
+
+        // 第 6 帧失败绝不触发重跑死循环，直接返回错误
+        assert!(writer.write_one_frame(&[5; 4]).is_err());
     }
 }

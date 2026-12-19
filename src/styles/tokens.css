@@ -49,13 +49,30 @@
   --h-recording-bar: 48px;
   --h-setup-island: 56px;
 
-  /* Motion Tokens (docs/UI-DESIGN-SPEC.md:629-636) */
+  /* Motion Tokens (docs/UI-DESIGN-SPEC.md:681-707) */
   --motion-micro: 80ms ease-out;
   --motion-snappy: 100ms cubic-bezier(0.2, 0, 0, 1);
   --motion-fade: 100ms ease-out;
   --motion-standard: 140ms cubic-bezier(0.2, 0, 0, 1);
   --motion-emphasis: 160ms cubic-bezier(0.2, 0, 0, 1);
-  --motion-panel: 175ms cubic-bezier(0.25, 0.18, 0.2, 1);
+  --motion-progress: 160ms linear;
+  --motion-panel: 175ms cubic-bezier(0.22, 0.72, 0.12, 1);
+  --motion-page-swap: 175ms cubic-bezier(0.25, 0.18, 0.2, 1);
+  --motion-canvas-morph: 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-micro: 10ms linear;
+    --motion-snappy: 0ms linear;
+    --motion-fade: 0ms linear;
+    --motion-standard: 0ms linear;
+    --motion-emphasis: 0ms linear;
+    --motion-progress: 0ms linear;
+    --motion-panel: 0ms linear;
+    --motion-page-swap: 0ms linear;
+    --motion-canvas-morph: 0ms linear;
+  }
 }
 
 :root,

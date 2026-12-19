@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
+use crate::capture::dpi::normalize_physical_point;
 use crate::clock::RecordingClock;
 use crate::commands::capture_cmd::PhysicalRect;
 use crate::input::mouse_hook::{drain_raw_events, raw_receiver};
@@ -116,12 +117,7 @@ impl CursorProcessor {
     }
 
     pub fn normalize(&self, x: i32, y: i32) -> (NormalizedPoint, bool) {
-        let src_w = self.source_rect.right.saturating_sub(self.source_rect.left).max(1) as f64;
-        let src_h = self.source_rect.bottom.saturating_sub(self.source_rect.top).max(1) as f64;
-        let rx = (x.saturating_sub(self.source_rect.left)) as f64 / src_w;
-        let ry = (y.saturating_sub(self.source_rect.top)) as f64 / src_h;
-        let in_bounds = (0.0..=1.0).contains(&rx) && (0.0..=1.0).contains(&ry);
-        (NormalizedPoint { x: rx, y: ry }, in_bounds)
+        normalize_physical_point(self.source_rect, x, y)
     }
 
     fn is_button_event(kind: PointerEventKind) -> bool {
@@ -478,6 +474,43 @@ mod tests {
         assert!(p
             .process_uipi_poll(1200, -50, 48_000_000, Some(CursorKind::Ibeam))
             .is_none());
+    }
+
+    #[test]
+    fn negative_origin_monitor_cursor_events_and_uipi_poll_stay_accurate() {
+        // 左侧负坐标副屏选区 (-2410, -900) -> (-910, 0)（1500x900）
+        let mut p = CursorProcessor::new(PhysicalRect {
+            left: -2410,
+            top: -900,
+            right: -910,
+            bottom: 0,
+        });
+        let seed = p.create_seed_event(-1660, -450, Some(CursorKind::Arrow)).unwrap();
+        assert!(seed.in_bounds);
+        assert!((seed.location.x - 0.5).abs() < 1e-12);
+        assert!((seed.location.y - 0.5).abs() < 1e-12);
+
+        let click = p
+            .process_event(
+                -2410,
+                -900,
+                PointerEventKind::LeftClick,
+                10_000_000,
+                None,
+                Some(CursorKind::Hand),
+            )
+            .unwrap();
+        assert!(click.in_bounds);
+        assert!((click.location.x - 0.0).abs() < 1e-12);
+        assert!((click.location.y - 0.0).abs() < 1e-12);
+
+        // UIPI 补采位于主屏 (590, 0) -> 相对副屏选区越界但不截断
+        let poll = p
+            .process_uipi_poll(590, 0, 32_000_000, Some(CursorKind::Ibeam))
+            .unwrap();
+        assert!(!poll.in_bounds);
+        assert!((poll.location.x - 2.0).abs() < 1e-12);
+        assert!((poll.location.y - 1.0).abs() < 1e-12);
     }
 
     #[test]

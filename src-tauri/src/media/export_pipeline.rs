@@ -24,6 +24,7 @@ use crate::project::schema::{AudioMixConfig, ExportFormat, ProjectSchema, Timeli
 use crate::project::storage::resolve_project_dir;
 
 const EVENT_EXPORT_PROGRESS: &str = "export://progress";
+const EARLY_EXPORT_FALLBACK_FRAME_LIMIT: u64 = 5;
 const ALLOWED_EXPORT_RESOLUTIONS: [(u32, u32); 12] = [
     // 1080p
     (1920, 1080),
@@ -216,7 +217,12 @@ pub fn check_output_file_writable(output_path: &Path) -> Result<(), AppError> {
         })?;
     }
     if output_path.exists() {
-        if let Err(err) = OpenOptions::new().write(true).share_mode(0).open(output_path) {
+        if let Err(err) = OpenOptions::new()
+            .write(true)
+            .create(false)
+            .share_mode(0)
+            .open(output_path)
+        {
             if is_lock_io_error(&err) {
                 return Err(AppError {
                     code: AppErrorCode::OutputFileLocked,
@@ -229,6 +235,34 @@ pub fn check_output_file_writable(output_path: &Path) -> Result<(), AppError> {
                 message: "无法写入导出目标文件".into(),
                 detail: Some(format!("{}: {err}", output_path.display())),
             });
+        }
+    } else {
+        let probe_dir = output_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let probe_path =
+            probe_dir.join(format!(".xstudio_write_probe_{}_{nanos}.tmp", std::process::id()));
+        let probe_res = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe_path);
+        match probe_res {
+            Ok(file) => {
+                drop(file);
+                let _ = std::fs::remove_file(&probe_path);
+            }
+            Err(err) => {
+                return Err(AppError {
+                    code: AppErrorCode::ProjectIoError,
+                    message: "无法在导出目标目录创建文件".into(),
+                    detail: Some(format!("{}: {err}", probe_dir.display())),
+                });
+            }
         }
     }
     Ok(())
@@ -1602,7 +1636,7 @@ fn wait_child_cancellable(
                 if let Some(h) = stderr_thread {
                     let _ = h.join();
                 }
-                let _ = std::fs::remove_file(temp_path);
+                remove_temp_file_with_retry(temp_path);
                 return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: format!("等待{label} FFmpeg 进程退出失败"),
@@ -1615,7 +1649,7 @@ fn wait_child_cancellable(
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
     if cancel_flag.load(Ordering::Acquire) {
-        let _ = std::fs::remove_file(temp_path);
+        remove_temp_file_with_retry(temp_path);
         return Err(AppError {
             code: AppErrorCode::ExportCancelled,
             message: "导出已取消".into(),
@@ -1623,7 +1657,7 @@ fn wait_child_cancellable(
         });
     }
     if !status.success() {
-        let _ = std::fs::remove_file(temp_path);
+        remove_temp_file_with_retry(temp_path);
         return Err(AppError {
             code: AppErrorCode::EncoderInitFailed,
             message: format!("{label}异常退出（退出码 {:?}）", status.code()),
@@ -1684,43 +1718,313 @@ impl ActiveExportSession {
     }
 }
 
+#[allow(dead_code)] // 保留供单测核验单编码器选择行为
 fn select_video_encoder_from_report(
     report: &crate::commands::export_cmd::HardwareEncoderReport,
     format: ExportFormat,
 ) -> Result<String, AppError> {
+    build_export_encoder_fallback_chain(report, format)
+        .map(|chain| chain.into_iter().next().unwrap_or_default())
+}
+
+/// 构造导出期编码器优先级回退链：
+/// - `Mp4H264`：按探测结果排序去重，并在末尾保底 `libx264`；
+/// - `Mp4Hevc`：按探测结果排序去重（末尾为 `libx265` 时自动携带 `-tag:v hvc1`），为空则返回 `EncoderInitFailed`；
+/// - `M4aAudio`：固定返回 `["aac"]`。
+pub fn build_export_encoder_fallback_chain(
+    report: &crate::commands::export_cmd::HardwareEncoderReport,
+    format: ExportFormat,
+) -> Result<Vec<String>, AppError> {
+    let mut chain = Vec::new();
+    let push_unique = |chain: &mut Vec<String>, name: &str| {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() && !chain.iter().any(|item| item == trimmed) {
+            chain.push(trimmed.to_string());
+        }
+    };
     match format {
         ExportFormat::Mp4H264 => {
-            if report.preferred_h264.trim().is_empty() {
-                Err(AppError {
+            push_unique(&mut chain, &report.preferred_h264);
+            for item in &report.h264 {
+                push_unique(&mut chain, item);
+            }
+            if chain.is_empty() {
+                return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "未检测到任何可用的 H.264 视频编码器".into(),
                     detail: None,
-                })
-            } else {
-                Ok(report.preferred_h264.clone())
+                });
             }
+            push_unique(&mut chain, "libx264");
+            Ok(chain)
         }
         ExportFormat::Mp4Hevc => {
-            if report.preferred_hevc.trim().is_empty() {
-                Err(AppError {
+            push_unique(&mut chain, &report.preferred_hevc);
+            for item in &report.hevc {
+                push_unique(&mut chain, item);
+            }
+            if chain.is_empty() {
+                return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "未检测到任何可用的 HEVC 视频编码器，请改用 MP4 · H.264".into(),
                     detail: None,
-                })
-            } else {
-                Ok(report.preferred_hevc.clone())
+                });
             }
+            Ok(chain)
         }
-        ExportFormat::M4aAudio => Ok("aac".to_string()),
+        ExportFormat::M4aAudio => Ok(vec!["aac".to_string()]),
     }
 }
 
-fn select_video_encoder(
+fn select_video_encoder_chain(
     probe_cache: &EncoderProbeCache,
     format: ExportFormat,
-) -> Result<String, AppError> {
+) -> Result<Vec<String>, AppError> {
     let report = probe_cache.get_or_probe(false)?;
-    select_video_encoder_from_report(&report, format)
+    build_export_encoder_fallback_chain(&report, format)
+}
+
+trait ExportEncoderSink {
+    fn encoder_name(&self) -> &str;
+    fn write_frame(&mut self, frame_bytes: &[u8]) -> Result<(), String>;
+    fn flush_and_close(&mut self);
+    fn abort_and_cleanup(&mut self);
+}
+
+struct FfmpegExportSink {
+    encoder_name: String,
+    stdin: Option<std::process::ChildStdin>,
+    child_slot: Arc<Mutex<Option<Child>>>,
+    temp_path: PathBuf,
+}
+
+impl FfmpegExportSink {
+    fn spawn(
+        ffmpeg_bin: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        encoder: &str,
+        audio_plan: Option<&AudioFilterPlan>,
+        temp_path: &Path,
+        child_slot: Arc<Mutex<Option<Child>>>,
+    ) -> Result<Self, String> {
+        let args =
+            build_export_ffmpeg_args(width, height, fps, encoder, audio_plan, temp_path);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut child = spawn_media_command(
+            ffmpeg_bin,
+            &arg_refs,
+            Stdio::piped(),
+            Stdio::null(),
+            Stdio::null(),
+        )?;
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            remove_temp_file_with_retry(temp_path);
+            return Err(format!("无法获取导出 FFmpeg stdin 句柄 ({encoder})"));
+        };
+        if let Some(mut prev) = child_slot.lock().replace(child) {
+            let _ = prev.kill();
+            let _ = prev.wait();
+        }
+        Ok(Self {
+            encoder_name: encoder.to_string(),
+            stdin: Some(stdin),
+            child_slot,
+            temp_path: temp_path.to_path_buf(),
+        })
+    }
+
+    fn check_child_exited(&self) -> Option<String> {
+        let mut guard = self.child_slot.lock();
+        let child = guard.as_mut()?;
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() => Some(format!(
+                "导出 FFmpeg 编码器提前异常退出 ({}): {:?}",
+                self.encoder_name,
+                status.code()
+            )),
+            Ok(Some(_)) => Some(format!(
+                "导出 FFmpeg 编码器提前结束 ({})",
+                self.encoder_name
+            )),
+            Err(err) => Some(format!(
+                "查询导出 FFmpeg 状态失败 ({}): {err}",
+                self.encoder_name
+            )),
+            Ok(None) => None,
+        }
+    }
+}
+
+impl ExportEncoderSink for FfmpegExportSink {
+    fn encoder_name(&self) -> &str {
+        &self.encoder_name
+    }
+
+    fn write_frame(&mut self, frame_bytes: &[u8]) -> Result<(), String> {
+        if let Some(err) = self.check_child_exited() {
+            return Err(err);
+        }
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| format!("导出 FFmpeg stdin 不可用 ({})", self.encoder_name))?;
+        stdin
+            .write_all(frame_bytes)
+            .map_err(|err| format!("写入导出 FFmpeg stdin 失败 ({}): {err}", self.encoder_name))?;
+        if let Some(err) = self.check_child_exited() {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn flush_and_close(&mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.flush();
+        }
+    }
+
+    fn abort_and_cleanup(&mut self) {
+        self.stdin.take();
+        terminate_child_slot(&self.child_slot);
+        remove_temp_file_with_retry(&self.temp_path);
+    }
+}
+
+/// 导出端前 5 帧有界缓存与透明回退控制器：
+/// - 仅缓存前 5 帧（`encoded_frames < 5`），第 5 帧成功后立即释放内存防止 4K 导出内存膨胀；
+/// - 前 5 帧内硬编失败且未取消时，终止旧子进程并清理 `.part.mp4`，沿回退链拉起下一编码器重放缓存帧；
+/// - 超过前 5 帧或用户主动取消时绝不触发重跑。
+struct ExportEarlyFallbackFeeder<F> {
+    fallback_chain: Vec<String>,
+    encoder_idx: usize,
+    active_sink: Option<Box<dyn ExportEncoderSink>>,
+    early_cache: Vec<Vec<u8>>,
+    encoded_frames: u64,
+    spawn_fn: F,
+}
+
+impl<F> ExportEarlyFallbackFeeder<F>
+where
+    F: FnMut(&str) -> Result<Box<dyn ExportEncoderSink>, String>,
+{
+    fn new(
+        fallback_chain: Vec<String>,
+        encoder_idx: usize,
+        initial_sink: Box<dyn ExportEncoderSink>,
+        spawn_fn: F,
+    ) -> Self {
+        Self {
+            fallback_chain,
+            encoder_idx,
+            active_sink: Some(initial_sink),
+            early_cache: Vec::with_capacity(EARLY_EXPORT_FALLBACK_FRAME_LIMIT as usize),
+            encoded_frames: 0,
+            spawn_fn,
+        }
+    }
+
+    fn active_encoder(&self) -> &str {
+        self.active_sink
+            .as_deref()
+            .map(ExportEncoderSink::encoder_name)
+            .unwrap_or("none")
+    }
+
+    #[cfg(test)]
+    fn early_cache_len(&self) -> usize {
+        self.early_cache.len()
+    }
+
+    /// 写入一帧；返回值 `Ok(true)` 表示触发了编码器回退切换，`Ok(false)` 表示未切换。
+    fn write_frame(
+        &mut self,
+        frame_bytes: &[u8],
+        cancel_flag: &AtomicBool,
+    ) -> Result<bool, String> {
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err("导出已取消".into());
+        }
+
+        let write_res = match self.active_sink.as_mut() {
+            Some(sink) => sink.write_frame(frame_bytes),
+            None => Err("导出编码器实例不可用".into()),
+        };
+
+        if write_res.is_ok() {
+            if self.encoded_frames < EARLY_EXPORT_FALLBACK_FRAME_LIMIT {
+                self.early_cache.push(frame_bytes.to_vec());
+            }
+            self.encoded_frames += 1;
+            if self.encoded_frames >= EARLY_EXPORT_FALLBACK_FRAME_LIMIT
+                && !self.early_cache.is_empty()
+            {
+                self.early_cache.clear();
+                self.early_cache.shrink_to_fit();
+            }
+            return Ok(false);
+        }
+
+        let first_err = write_res.unwrap_err();
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err("导出已取消".into());
+        }
+
+        if self.encoded_frames < EARLY_EXPORT_FALLBACK_FRAME_LIMIT {
+            if let Some(mut old) = self.active_sink.take() {
+                old.abort_and_cleanup();
+            }
+            while self.encoder_idx + 1 < self.fallback_chain.len() {
+                if cancel_flag.load(Ordering::Acquire) {
+                    return Err("导出已取消".into());
+                }
+                self.encoder_idx += 1;
+                let next_name = self.fallback_chain[self.encoder_idx].clone();
+                let mut candidate = match (self.spawn_fn)(&next_name) {
+                    Ok(sink) => sink,
+                    Err(_) => continue,
+                };
+
+                let mut replay_ok = true;
+                for cached in self.early_cache.iter() {
+                    if cancel_flag.load(Ordering::Acquire) {
+                        candidate.abort_and_cleanup();
+                        return Err("导出已取消".into());
+                    }
+                    if candidate.write_frame(cached).is_err() {
+                        replay_ok = false;
+                        break;
+                    }
+                }
+                if replay_ok && candidate.write_frame(frame_bytes).is_err() {
+                    replay_ok = false;
+                }
+
+                if replay_ok {
+                    self.active_sink = Some(candidate);
+                    self.early_cache.push(frame_bytes.to_vec());
+                    self.encoded_frames += 1;
+                    if self.encoded_frames >= EARLY_EXPORT_FALLBACK_FRAME_LIMIT {
+                        self.early_cache.clear();
+                        self.early_cache.shrink_to_fit();
+                    }
+                    return Ok(true);
+                }
+                candidate.abort_and_cleanup();
+            }
+        }
+
+        Err(first_err)
+    }
+
+    fn flush_and_close(&mut self) {
+        if let Some(sink) = self.active_sink.as_mut() {
+            sink.flush_and_close();
+        }
+    }
 }
 
 /// 离线导出会话管理器（支持 H.264 / HEVC / 仅音频 M4A），由 Tauri `app.manage` 托管。
@@ -1838,7 +2142,7 @@ impl ExportManager {
             request.fps,
             request.total_frames,
         ));
-        let selected_encoder = select_video_encoder(probe_cache, request.format)?;
+        let fallback_chain = select_video_encoder_chain(probe_cache, request.format)?;
         let audio_plan = build_audio_filter_plan(
             1,
             source_media.system_audio_path.as_deref(),
@@ -1847,46 +2151,42 @@ impl ExportManager {
             &request.audio_mix,
         );
 
-        let args = build_export_ffmpeg_args(
-            request.width,
-            request.height,
-            request.fps,
-            &selected_encoder,
-            audio_plan.as_ref(),
-            &temp_path,
-        );
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut child = spawn_media_command(
-            &ffmpeg_bin,
-            &arg_refs,
-            Stdio::piped(),
-            Stdio::null(),
-            Stdio::null(),
-        )
-        .map_err(|err| AppError {
-            code: AppErrorCode::EncoderInitFailed,
-            message: "启动导出 FFmpeg 子进程失败".into(),
-            detail: Some(err),
-        })?;
-
-        let Some(mut stdin) = child.stdin.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_file(&temp_path);
+        let encoder_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let mut initial_sink: Option<FfmpegExportSink> = None;
+        let mut initial_encoder_idx = 0usize;
+        let mut last_spawn_err = None;
+        for (idx, candidate) in fallback_chain.iter().enumerate() {
+            match FfmpegExportSink::spawn(
+                &ffmpeg_bin,
+                request.width,
+                request.height,
+                request.fps,
+                candidate,
+                audio_plan.as_ref(),
+                &temp_path,
+                encoder_child.clone(),
+            ) {
+                Ok(sink) => {
+                    initial_sink = Some(sink);
+                    initial_encoder_idx = idx;
+                    break;
+                }
+                Err(err) => last_spawn_err = Some(err),
+            }
+        }
+        let Some(mut initial_sink) = initial_sink else {
             return Err(AppError {
                 code: AppErrorCode::EncoderInitFailed,
-                message: "无法获取导出 FFmpeg stdin 句柄".into(),
-                detail: None,
+                message: "启动导出 FFmpeg 子进程失败".into(),
+                detail: last_spawn_err,
             });
         };
+        let selected_encoder = initial_sink.encoder_name().to_string();
 
         let listener = match TcpListener::bind("127.0.0.1:0") {
             Ok(l) => l,
             Err(err) => {
-                drop(stdin);
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(&temp_path);
+                initial_sink.abort_and_cleanup();
                 return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "无法绑定本地导出帧流端口".into(),
@@ -1897,10 +2197,7 @@ impl ExportManager {
         let port = match listener.local_addr() {
             Ok(addr) => addr.port(),
             Err(err) => {
-                drop(stdin);
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(&temp_path);
+                initial_sink.abort_and_cleanup();
                 return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "无法读取导出帧流监听端口".into(),
@@ -1909,10 +2206,7 @@ impl ExportManager {
             }
         };
         if let Err(err) = listener.set_nonblocking(true) {
-            drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_file(&temp_path);
+            initial_sink.abort_and_cleanup();
             return Err(AppError {
                 code: AppErrorCode::EncoderInitFailed,
                 message: "无法设置导出帧流非阻塞模式".into(),
@@ -1943,7 +2237,6 @@ impl ExportManager {
         let error_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let active_streams: Arc<Mutex<HashMap<u64, TcpStream>>> =
             Arc::new(Mutex::new(HashMap::new()));
-        let encoder_child = Arc::new(Mutex::new(Some(child)));
         let decoder_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let conn_handles: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -1953,19 +2246,44 @@ impl ExportManager {
         let writer_pool_tx = pool_tx.clone();
         let writer_error_slot = error_slot.clone();
         let writer_export_id = export_id.clone();
-        let writer_encoder = selected_encoder.clone();
+        let writer_ffmpeg_bin = ffmpeg_bin.clone();
+        let writer_temp_path = temp_path.clone();
+        let writer_encoder_child = encoder_child.clone();
+        let writer_audio_plan = audio_plan;
+        let writer_width = request.width;
+        let writer_height = request.height;
+        let writer_fps = request.fps;
 
         let writer_thread = thread::Builder::new()
             .name(format!("xstudio-export-writer-{seq}"))
             .spawn(move || -> Result<u64, String> {
+                let mut feeder = ExportEarlyFallbackFeeder::new(
+                    fallback_chain,
+                    initial_encoder_idx,
+                    Box::new(initial_sink),
+                    move |next_encoder| {
+                        let sink = FfmpegExportSink::spawn(
+                            &writer_ffmpeg_bin,
+                            writer_width,
+                            writer_height,
+                            writer_fps,
+                            next_encoder,
+                            writer_audio_plan.as_ref(),
+                            &writer_temp_path,
+                            writer_encoder_child.clone(),
+                        )?;
+                        Ok(Box::new(sink) as Box<dyn ExportEncoderSink>)
+                    },
+                );
                 let mut pending: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
                 let mut encoded_frames = 0u64;
                 let started = Instant::now();
                 let mut last_progress = started;
 
-                let mut emit_progress = |frames: u64| {
+                let mut emit_progress = |frames: u64, active_encoder: &str, force: bool| {
                     let now = Instant::now();
-                    if now.saturating_duration_since(last_progress) >= PROGRESS_INTERVAL
+                    if force
+                        || now.saturating_duration_since(last_progress) >= PROGRESS_INTERVAL
                         || frames == total_frames
                     {
                         last_progress = now;
@@ -1979,14 +2297,14 @@ impl ExportManager {
                             total_frames,
                             percent: (frames as f64 / total_frames as f64 * 100.0).clamp(0.0, 100.0),
                             speed_fps: frames as f64 / elapsed,
-                            active_encoder: writer_encoder.clone(),
+                            active_encoder: active_encoder.to_string(),
                         });
                     }
                 };
 
                 while encoded_frames < total_frames {
                     if writer_cancel.load(Ordering::Acquire) {
-                        drop(stdin);
+                        feeder.flush_and_close();
                         return Err("导出已取消".into());
                     }
                     match frame_rx.recv_timeout(CHANNEL_POLL_TIMEOUT) {
@@ -1997,21 +2315,30 @@ impl ExportManager {
                             }
                             pending.insert(idx, buf);
                             while let Some(next_buf) = pending.remove(&encoded_frames) {
-                                if let Err(err) = stdin.write_all(&next_buf) {
-                                    let _ = writer_pool_tx.try_send(next_buf);
-                                    drop(stdin);
-                                    let msg = format!("写入导出 FFmpeg stdin 失败: {err}");
-                                    let mut guard = writer_error_slot.lock();
-                                    if guard.is_none() {
-                                        *guard = Some(msg.clone());
+                                match feeder.write_frame(&next_buf, &writer_cancel) {
+                                    Ok(switched) => {
+                                        let _ = writer_pool_tx.try_send(next_buf);
+                                        encoded_frames += 1;
+                                        writer_next.store(encoded_frames, Ordering::Release);
+                                        emit_progress(
+                                            encoded_frames,
+                                            feeder.active_encoder(),
+                                            switched,
+                                        );
                                     }
-                                    writer_cancel.store(true, Ordering::Release);
-                                    return Err(msg);
+                                    Err(msg) => {
+                                        let _ = writer_pool_tx.try_send(next_buf);
+                                        feeder.flush_and_close();
+                                        if !writer_cancel.load(Ordering::Acquire) {
+                                            let mut guard = writer_error_slot.lock();
+                                            if guard.is_none() {
+                                                *guard = Some(msg.clone());
+                                            }
+                                            writer_cancel.store(true, Ordering::Release);
+                                        }
+                                        return Err(msg);
+                                    }
                                 }
-                                let _ = writer_pool_tx.try_send(next_buf);
-                                encoded_frames += 1;
-                                writer_next.store(encoded_frames, Ordering::Release);
-                                emit_progress(encoded_frames);
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => continue,
@@ -2020,8 +2347,7 @@ impl ExportManager {
                 }
 
                 writer_done.store(true, Ordering::Release);
-                let _ = stdin.flush();
-                drop(stdin);
+                feeder.flush_and_close();
                 if encoded_frames < total_frames && !writer_cancel.load(Ordering::Acquire) {
                     return Err(format!(
                         "导出帧数不完整: 仅收到 {encoded_frames} / {total_frames} 帧"
@@ -2031,7 +2357,7 @@ impl ExportManager {
             })
             .map_err(|err| {
                 terminate_child_slot(&encoder_child);
-                let _ = std::fs::remove_file(&temp_path);
+                remove_temp_file_with_retry(&temp_path);
                 AppError {
                     code: AppErrorCode::EncoderInitFailed,
                     message: "无法启动导出编码写入线程".into(),
@@ -3004,5 +3330,289 @@ mod tests {
         assert!(TcpStream::connect(("127.0.0.1", resp2.frame_stream_port)).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_output_file_returns_output_file_locked_without_truncating_or_temp_residue() {
+        use crate::project::storage::{
+            build_initial_project, save_project_atomic, InitialProjectParams, PROJECT_FILE_NAME,
+            RAW_VIDEO_NAME, SYS_AUDIO_NAME,
+        };
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "xstudio-lock-precheck-{nanos}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let video_path = dir.join(RAW_VIDEO_NAME);
+        let sys_audio_path = dir.join(SYS_AUDIO_NAME);
+        std::fs::write(&video_path, b"dummy-video").unwrap();
+        std::fs::write(&sys_audio_path, b"dummy-audio").unwrap();
+
+        let project = build_initial_project(InitialProjectParams {
+            project_id: "lock-test".into(),
+            title: "Lock Test".into(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            duration_sec: 1.0,
+            has_system_audio: true,
+            has_mic_audio: false,
+            markers: Vec::new(),
+        });
+        let project_file = dir.join(PROJECT_FILE_NAME);
+        save_project_atomic(&project_file, &project).unwrap();
+
+        let sentinel = b"EXISTING_USER_MEDIA_CONTENT";
+        let locked_mp4 = dir.join("locked_out.mp4");
+        let locked_m4a = dir.join("locked_out.m4a");
+        std::fs::write(&locked_mp4, sentinel).unwrap();
+        std::fs::write(&locked_m4a, sentinel).unwrap();
+
+        let manager = ExportManager::default();
+        let cache = EncoderProbeCache::default();
+
+        {
+            // 持有 Windows 真实独占句柄锁（share_mode(0)）
+            let _mp4_lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked_mp4)
+                .unwrap();
+            let _m4a_lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked_m4a)
+                .unwrap();
+
+            // 1. save_raw_recording_to_mp4 预检返回 OutputFileLocked 且无 .part.mp4 残留
+            let raw_err = save_raw_recording_to_mp4(&project_file, &locked_mp4).unwrap_err();
+            assert_eq!(raw_err.code, AppErrorCode::OutputFileLocked);
+            assert!(!build_temp_export_path(&locked_mp4, ExportFormat::Mp4H264).exists());
+
+            // 2. start_export_session (mp4_h264) 预检返回 OutputFileLocked 且无 .part.mp4 残留
+            let req_h264 = StartExportRequest {
+                project_file_path: project_file.to_string_lossy().into_owned(),
+                output_path: locked_mp4.to_string_lossy().into_owned(),
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                format: ExportFormat::Mp4H264,
+                total_frames: 30,
+                clips: project.clips.clone(),
+                audio_mix: project.audio_mix.clone(),
+            };
+            let h264_err = manager
+                .start_session_with_emitter(&cache, req_h264, Arc::new(|_| {}))
+                .unwrap_err();
+            assert_eq!(h264_err.code, AppErrorCode::OutputFileLocked);
+            assert!(!build_temp_export_path(&locked_mp4, ExportFormat::Mp4H264).exists());
+
+            // 3. start_export_session (mp4_hevc) 预检返回 OutputFileLocked 且无 .part.mp4 残留
+            let req_hevc = StartExportRequest {
+                project_file_path: project_file.to_string_lossy().into_owned(),
+                output_path: locked_mp4.to_string_lossy().into_owned(),
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                format: ExportFormat::Mp4Hevc,
+                total_frames: 30,
+                clips: project.clips.clone(),
+                audio_mix: project.audio_mix.clone(),
+            };
+            let hevc_err = manager
+                .start_session_with_emitter(&cache, req_hevc, Arc::new(|_| {}))
+                .unwrap_err();
+            assert_eq!(hevc_err.code, AppErrorCode::OutputFileLocked);
+            assert!(!build_temp_export_path(&locked_mp4, ExportFormat::Mp4Hevc).exists());
+
+            // 4. start_export_session (m4a_audio) 预检返回 OutputFileLocked 且无 .part.m4a 残留
+            let req_m4a = StartExportRequest {
+                project_file_path: project_file.to_string_lossy().into_owned(),
+                output_path: locked_m4a.to_string_lossy().into_owned(),
+                width: 0,
+                height: 0,
+                fps: 30,
+                format: ExportFormat::M4aAudio,
+                total_frames: 0,
+                clips: project.clips.clone(),
+                audio_mix: project.audio_mix.clone(),
+            };
+            let m4a_err = manager
+                .start_session_with_emitter(&cache, req_m4a, Arc::new(|_| {}))
+                .unwrap_err();
+            assert_eq!(m4a_err.code, AppErrorCode::OutputFileLocked);
+            assert!(!build_temp_export_path(&locked_m4a, ExportFormat::M4aAudio).exists());
+        }
+
+        // 释放锁后，原文件内容完好无损，且未锁定预检也不会截断原文件
+        assert_eq!(std::fs::read(&locked_mp4).unwrap(), sentinel);
+        assert_eq!(std::fs::read(&locked_m4a).unwrap(), sentinel);
+        check_output_file_writable(&locked_mp4).unwrap();
+        check_output_file_writable(&locked_m4a).unwrap();
+        assert_eq!(std::fs::read(&locked_mp4).unwrap(), sentinel);
+        assert_eq!(std::fs::read(&locked_m4a).unwrap(), sentinel);
+
+        // 不存在的新目标文件预检通过且不留探测残余文件
+        let fresh_out = dir.join("fresh_export.mp4");
+        check_output_file_writable(&fresh_out).unwrap();
+        assert!(!fresh_out.exists());
+        let has_probe_leftover = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".xstudio_write_probe_"));
+        assert!(!has_probe_leftover);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_early_fallback_replays_h264_and_hevc_cleans_part_file_and_releases_cache() {
+        struct MockExportSink {
+            name: String,
+            fail_on_write_index: Option<usize>,
+            writes: usize,
+            part_path: PathBuf,
+            recorded: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+            aborted: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl ExportEncoderSink for MockExportSink {
+            fn encoder_name(&self) -> &str {
+                &self.name
+            }
+
+            fn write_frame(&mut self, frame_bytes: &[u8]) -> Result<(), String> {
+                let idx = self.writes;
+                self.writes += 1;
+                if self.fail_on_write_index == Some(idx) {
+                    return Err(format!("injected export fail on {} frame {}", self.name, idx));
+                }
+                let _ = std::fs::write(&self.part_path, frame_bytes);
+                self.recorded
+                    .lock()
+                    .push((self.name.clone(), frame_bytes.to_vec()));
+                Ok(())
+            }
+
+            fn flush_and_close(&mut self) {}
+
+            fn abort_and_cleanup(&mut self) {
+                self.aborted.lock().push(self.name.clone());
+                remove_temp_file_with_retry(&self.part_path);
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let part_path = std::env::temp_dir().join(format!(
+            "xstudio-fallback-test-{nanos}-{}.mp4.part.mp4",
+            std::process::id()
+        ));
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let aborted = Arc::new(Mutex::new(Vec::new()));
+        let cancel = AtomicBool::new(false);
+
+        let initial = Box::new(MockExportSink {
+            name: "h264_nvenc".into(),
+            fail_on_write_index: Some(2),
+            writes: 0,
+            part_path: part_path.clone(),
+            recorded: recorded.clone(),
+            aborted: aborted.clone(),
+        });
+
+        let rec_clone = recorded.clone();
+        let abort_clone = aborted.clone();
+        let part_clone = part_path.clone();
+        let mut feeder = ExportEarlyFallbackFeeder::new(
+            vec!["h264_nvenc".into(), "libx264".into()],
+            0,
+            initial,
+            move |next_name| {
+                // 确认旧 .part.mp4 已被清理，再启动新编码器
+                assert!(!part_clone.exists(), "切换新编码器前旧 .part.mp4 必须已清理");
+                Ok(Box::new(MockExportSink {
+                    name: next_name.to_string(),
+                    fail_on_write_index: Some(5),
+                    writes: 0,
+                    part_path: part_clone.clone(),
+                    recorded: rec_clone.clone(),
+                    aborted: abort_clone.clone(),
+                }) as Box<dyn ExportEncoderSink>)
+            },
+        );
+
+        assert!(!feeder.write_frame(&[0; 8], &cancel).unwrap());
+        assert!(!feeder.write_frame(&[1; 8], &cancel).unwrap());
+        assert!(
+            feeder.write_frame(&[2; 8], &cancel).unwrap(),
+            "第 3 帧硬编失败应触发回退并返回 switched=true"
+        );
+        assert_eq!(feeder.active_encoder(), "libx264");
+        assert_eq!(*aborted.lock(), vec!["h264_nvenc".to_string()]);
+
+        assert!(!feeder.write_frame(&[3; 8], &cancel).unwrap());
+        assert!(!feeder.write_frame(&[4; 8], &cancel).unwrap());
+        assert_eq!(feeder.early_cache_len(), 0, "超过 5 帧后必须释放早帧缓存");
+
+        let replayed: Vec<u8> = recorded
+            .lock()
+            .iter()
+            .filter(|(enc, _)| enc == "libx264")
+            .map(|(_, data)| data[0])
+            .collect();
+        assert_eq!(replayed, vec![0, 1, 2, 3, 4]);
+
+        // 超过第 5 帧失败绝不触发重跑
+        assert!(feeder.write_frame(&[5; 8], &cancel).is_err());
+
+        // 用户主动取消时绝不触发回退重跑
+        let cancel_aborted = Arc::new(Mutex::new(Vec::new()));
+        let cancel_flag = AtomicBool::new(true);
+        let mut cancelled_feeder = ExportEarlyFallbackFeeder::new(
+            vec!["hevc_nvenc".into(), "libx265".into()],
+            0,
+            Box::new(MockExportSink {
+                name: "hevc_nvenc".into(),
+                fail_on_write_index: Some(0),
+                writes: 0,
+                part_path: part_path.clone(),
+                recorded: recorded.clone(),
+                aborted: cancel_aborted.clone(),
+            }),
+            |_| panic!("用户取消时绝不允许拉起回退编码器"),
+        );
+        assert!(cancelled_feeder.write_frame(&[0; 8], &cancel_flag).is_err());
+
+        // 验证 HEVC 回退链与 -tag:v hvc1 参数不丢失
+        let hevc_report = crate::commands::export_cmd::HardwareEncoderReport {
+            h264: vec!["h264_nvenc".into(), "libx264".into()],
+            hevc: vec!["hevc_nvenc".into(), "libx265".into()],
+            preferred_h264: "h264_nvenc".into(),
+            preferred_hevc: "hevc_nvenc".into(),
+        };
+        let hevc_chain =
+            build_export_encoder_fallback_chain(&hevc_report, ExportFormat::Mp4Hevc).unwrap();
+        assert_eq!(hevc_chain, vec!["hevc_nvenc", "libx265"]);
+        for enc in &hevc_chain {
+            let args = build_export_ffmpeg_args(1920, 1080, 60, enc, None, &part_path);
+            assert!(
+                args.windows(2).any(|w| w == ["-tag:v", "hvc1"]),
+                "HEVC 回退编码器 {enc} 必须携带 -tag:v hvc1"
+            );
+        }
+
+        remove_temp_file_with_retry(&part_path);
     }
 }

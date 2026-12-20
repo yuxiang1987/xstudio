@@ -1,12 +1,12 @@
 # XStudio 项目研发台账（Project Ledger）
 
-最后更新时间 2026-12-20T10:32:53+08:00
+最后更新时间 2026-12-20T13:18:31+08:00
 唯一数据源 `docs/project-ledger.json`（请通过 `.agents/skills/project-ledger-tracker/scripts/ledger.mjs` 更新，勿手工改表导致不同步）
 
 ## 1. 总体进度与当前位置
 
-- 总体任务进度 `[████████████████████]` 100%（已验收 31 / 共 31 项，进行中 0 项）
-- 当前所处阶段 `P7 Sidecar 打包与纯净发布期`（已完成 3 / 3 项，状态为已验收）
+- 总体任务进度 `[████████████████████]` 100%（已验收 35 / 共 35 项，进行中 0 项）
+- 当前所处阶段 `P8 V1.1 增量体验迭代期`（已完成 4 / 4 项，状态为已验收）
 
 ## 2. 八大阶段验收状态总览
 
@@ -19,7 +19,8 @@
 | `P4` | 性能与体验优化期 | 指定核心阶段 | 第 5 周 (D21 - D25) | 4 / 4 | 已验收 | `frontend-editor-director`, `technical-director` | 2026-12-19T10:47:23+08:00 |
 | `P5` | 异常容错与高分屏加固期 | PM 护航阶段 | 第 6 周前半 (D26 - D28) | 3 / 3 | 已验收 | `technical-director`, `qa-release-director` | 2026-12-19T20:22:05+08:00 |
 | `P6` | 量化质检与准出验收期 | 指定核心阶段 | 第 6 周后半 - 第 7 周初 (D29 - D32) | 4 / 4 | 已验收 | `qa-release-director` | 2026-12-20T00:05:51+08:00 (qa-release-director: P6全部4项任务(P6-T1..P6-T4)已核销且exitGate全部满足，V1.0代码准出报告已签发，同意P6阶段准出并解锁P7打包发布期) |
-| `P7` | Sidecar 打包与纯净发布期 (当前阶段) | PM 护航阶段 | 第 7 周后半 (D33 - D35) | 3 / 3 | 已验收 | `qa-release-director` | 2026-12-20T10:32:53+08:00 (qa-release-director: P7 全部 3 项任务(P7-T1..P7-T3)已核销且 exitGate 全部满足：xstudio.exe 9.18 MB <= 15 MB，内置 Gyan.dev FFmpeg 9.0.2 静态 Sidecar SHA-256 一致，生产态禁回退系统 PATH 红线稳固，纯净 PATH 安装/三格式导出 ffprobe/Job Object 强杀零僵尸/卸载保留用户工程目录全部实测通过，同意 P7 阶段准出并进入 V1.0 基线冻结待确认阶段。) |
+| `P7` | Sidecar 打包与纯净发布期 | PM 护航阶段 | 第 7 周后半 (D33 - D35) | 3 / 3 | 已验收 | `qa-release-director` | 2026-12-20T10:32:53+08:00 (qa-release-director: P7 全部 3 项任务(P7-T1..P7-T3)已核销且 exitGate 全部满足：xstudio.exe 9.18 MB <= 15 MB，内置 Gyan.dev FFmpeg 9.0.2 静态 Sidecar SHA-256 一致，生产态禁回退系统 PATH 红线稳固，纯净 PATH 安装/三格式导出 ffprobe/Job Object 强杀零僵尸/卸载保留用户工程目录全部实测通过，同意 P7 阶段准出并进入 V1.0 基线冻结待确认阶段。) |
+| `P8` | V1.1 增量体验迭代期 (当前阶段) | PM 护航阶段 | V1.0 后增量迭代 | 4 / 4 | 已验收 | `product-design-director`, `frontend-editor-director` | 2026-12-20T13:18:31+08:00 (product-design-director: P8 全部 4 项 V1.1 体验与品牌升级任务均已核销，中英文美化 README 与原生 SVG 资产审计 0 问题，同意发布 KinoCap v1.1.0 稳定版。) |
 
 ## 3. 全量任务追踪明细表
 
@@ -56,3 +57,7 @@
 | `P7-T1` | `P7` | 捆绑经 SHA-256 校验的精简版 FFmpeg/FFprobe Sidecar 并复核生产态权限安全边界 | `P6-T4` | 是 | `desktop-build-engineer` | `qa-release-director` | 已验收 | [qa-release-director 验收通过 @ 2026-12-20T00:18:21+08:00] 集成 Gyan.dev 9.0.2-essentials_build 静态 Windows x64 Sidecar 至 src-tauri/binaries/ 并记录 src-tauri/binaries/SHA256SUMS.txt（ffmpeg SHA256=3256173F3F8BFFD7DF12227C68ADF68025EDB1832273A9530688A7BB1ED8EDEC、ffprobe SHA256=F0D36ECBBDD3BCFAC3EFA078C96C7271C2E68B3810595552AC3B7F17E9A65C52，Get-FileHash 实测全部一致）；实测 Sidecar 编解码器/滤镜/封装格式 22/22 项全部具备；tauri.conf.json 配置 bundle.externalBin=[" binaries/ffmpeg\,\binaries/ffprobe\] |
 | `P7-T2` | `P7` | 启用 Cargo Release thin-LTO/strip 编译体积优化（xstudio.exe <= 15MB）并构建 NSIS 安装包 | `P7-T1` | 是 | `desktop-build-engineer` | `qa-release-director` | 已验收 | [qa-release-director 验收通过 @ 2026-12-20T00:41:29+08:00] Release thin-LTO/strip 配置完整保留，三款 AlibabaPuHuiTi-3 字体静态子集化（GB2312 7445 码位+ASCII+标点+项目源码 937/937 字符 100% 覆盖）使字体体积由 16,207,176 B (15.46 MB) 降至 3,737,032 B (3.56 MB)；tauri.conf.json 启用 bundle.active=true、targets=[nsis]、icon=[icons/icon.ico]、windows.nsis.installMode=currentUser 且保持 externalBin 与最小权限边界不变；实测 bun run typecheck (exit 0)、bun test (76/76 pass)、cargo check (exit 0)、cargo test --lib (107/107 pass)、bun run tauri build --bundles nsis (exit 0)；产物实测 xstudio.exe=9,623,040 B (9.18 MB <= 15 MB)，XStudio_0.1.0_x64-setup.exe=62,415,308 B (59.52 MB)，installer.nsi 确认 currentUser 模式并包含 ffmpeg.exe/ffprobe.exe 且 Sidecar SHA-256 与 SHA256SUMS.txt 一致，离线启动与退出冒烟无崩溃、无残留进程。 |
 | `P7-T3` | `P7` | 在清空全局 PATH 的非管理员纯净 Windows 沙盒完成全链路安装终验并发布 V1.0 基线 | `P7-T2` | 是 | `test-media-qa-engineer` | `qa-release-director` | 已验收 | [qa-release-director 验收通过 @ 2026-12-20T10:32:53+08:00] 纯净 PATH(C:\Windows\System32;C:\Windows) 隔离验证 ffmpeg/ffprobe/node/bun/cargo 均未找到；NSIS currentUser(RequestExecutionLevel user) 静默安装 XStudio_0.1.0_x64-setup.exe(62,415,308 B) 至 %LOCALAPPDATA%\XStudio(exit 0, 5883ms, HKCU=1/HKLM=0, ProgramFiles=False)；xstudio.exe=9,623,040 B(9.18 MB <= 15 MB)，安装目录 ffmpeg.exe/ffprobe.exe SHA-256 与 SHA256SUMS.txt 完全一致；纯净 PATH 启动安装态 xstudio.exe(PID 7088) 存活 3s 后强杀残留 0；安装目录 Sidecar 三格式导出与 ffprobe 校验全绿(H.264 avc1 yuv420p 1080p30、HEVC hvc1 yuv420p 1080p30、M4A aac 240827bps 48kHz)；Win32 Job Object(0x2000) 挂载安装态 ffmpeg.exe(PID 5532) 强杀宿主(PID 2492) 500ms 后残留 0；纯净 PATH 卸载(exit 0) 清零安装目录/快捷方式/HKCU 注册表/进程且 Videos\XStudio Projects(10项)完整保留；工作区 4 项基线命令全绿(cargo check 0、cargo test --lib 107/107、bun run typecheck 0、bun test 76/76)；终验报告归档 docs/P7-V1-RELEASE-REPORT.md 并披露宿主机 Administrator 账号与桌面人工 GUI 复核边界，未擅自 git commit/tag。 |
+| `P8-T1` | `P8` | 新增背景显示开关、原比例画布、背景边距 0px 自动无样机与视频区域内边框（颜色与粗细） | `P7-T3` | 否 | `canvas-motion-engineer` | `frontend-editor-director` | 已验收 | [frontend-editor-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认背景开关、原比例、0px自动无样机与画面内边框可用；bun test 78/78、cargo test --lib 107/107 通过。 |
+| `P8-T2` | `P8` | 品牌更名为 KinoCap、集成 A3 新图标、全窗口深浅主题同步及录屏细线框与自由框选升级 | `P8-T1` | 否 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认 KinoCap 新品牌、A3 图标、跨窗口与标题栏主题同步、1.5px 细直角线框与自由框选可用。 |
+| `P8-T3` | `P8` | 将场景预设改为自定义「我的预设」、区域 Esc 保持区域模式并增强时间轴波形可见度 | `P8-T2` | 否 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认我的预设、区域 Esc 保持区域模式与波形可见度增强可用。 |
+| `P8-T4` | `P8` | 修复首启主题覆盖与灵动岛默认全屏线框时机，落地 8 款矢量光标样式与 6 款点击动效 | `P8-T3` | 否 | `canvas-motion-engineer` | `frontend-editor-director` | 已验收 | [frontend-editor-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人确认 8 款矢量光标、6 款点击动效、主题持久化修复与灵动岛首启全屏细线框全部验收通过，批准发布首个稳定版。 |

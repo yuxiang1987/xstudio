@@ -4,7 +4,6 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { TimelineMap } from '../core/timelineOps';
 import type {
   AppEventMap,
-  AspectRatioPreset,
   ExportFormat,
   ExportResolution,
   HardwareEncoderReport,
@@ -12,42 +11,14 @@ import type {
   ProjectSchema,
 } from '../core/types';
 import type { ExportWorkerCommand, ExportWorkerEvent } from '../renderer/exportWorker';
+import { resolveExportDimensions } from '../core/canvasLayout';
 import { ipcClient } from '../store/ipcClient';
-
-const RESOLUTION_MATRIX: Record<ExportResolution, Record<AspectRatioPreset, [number, number]>> = {
-  '1080p': {
-    '16:9': [1920, 1080],
-    '9:16': [1080, 1920],
-    '1:1': [1080, 1080],
-    '4:3': [1440, 1080],
-  },
-  '2k': {
-    '16:9': [2560, 1440],
-    '9:16': [1440, 2560],
-    '1:1': [1440, 1440],
-    '4:3': [1920, 1440],
-  },
-  '4k': {
-    '16:9': [3840, 2160],
-    '9:16': [2160, 3840],
-    '1:1': [2160, 2160],
-    '4:3': [2880, 2160],
-  },
-};
 
 const RESOLUTION_LABELS: Record<ExportResolution, string> = {
   '1080p': '1080p',
   '2k': '2K QHD',
   '4k': '4K UHD',
 };
-
-function resolveExportDimensions(
-  resolution: ExportResolution,
-  aspectRatio: AspectRatioPreset,
-): { width: number; height: number } {
-  const [width, height] = RESOLUTION_MATRIX[resolution][aspectRatio];
-  return { width, height };
-}
 
 export interface ExportModalProps {
   projectFilePath: string;
@@ -103,9 +74,14 @@ export function ExportModal({
   const isAudioOnly = format === 'm4a_audio';
   const hevcUnavailable =
     format === 'mp4_hevc' && probeReport !== null && probeReport.preferredHevc.trim() === '';
+  const sourceDims = {
+    width: project.sourceMedia.width,
+    height: project.sourceMedia.height,
+  };
   const { width: exportWidth, height: exportHeight } = resolveExportDimensions(
     resolution,
     aspectRatio,
+    sourceDims,
   );
 
   const exportIdRef = useRef<string | null>(null);
@@ -386,7 +362,7 @@ export function ExportModal({
             onChange={(e) => setResolution(e.target.value as ExportResolution)}
           >
             {(['1080p', '2k', '4k'] as const).map((res) => {
-              const { width, height } = resolveExportDimensions(res, aspectRatio);
+              const { width, height } = resolveExportDimensions(res, aspectRatio, sourceDims);
               return (
                 <option key={res} value={res}>
                   {width} × {height} ({RESOLUTION_LABELS[res]})

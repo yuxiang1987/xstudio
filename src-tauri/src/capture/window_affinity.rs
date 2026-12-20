@@ -133,7 +133,7 @@ pub fn init_fallback_tray(app: &AppHandle) -> Result<(), tauri::Error> {
     let menu = Menu::with_items(app, &[&stop_item, &toggle_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("XStudio（防录制隐身已降级至托盘）")
+        .tooltip("KinoCap（防录制隐身已降级至托盘）")
         .menu(&menu)
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
             MENU_STOP_RECORDING_ID => {

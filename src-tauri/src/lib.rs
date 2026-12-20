@@ -78,6 +78,7 @@ pub fn run() {
             commands::capture_cmd::list_capture_sources,
             commands::capture_cmd::get_hotkey_status,
             commands::capture_cmd::set_region_selector_state,
+            commands::capture_cmd::set_app_theme,
             commands::capture_cmd::switch_app_window,
             commands::capture_cmd::start_recording,
             commands::capture_cmd::cancel_countdown,

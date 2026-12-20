@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="44" viewBox="0 0 180 44">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#2D2D2A"/>
+      <stop offset="100%" stop-color="#131312"/>
+    </linearGradient>
+    <linearGradient id="acc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F29166"/>
+      <stop offset="100%" stop-color="#C4633F"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="179" height="43" rx="11.5" fill="#FAFAF9" stroke="#1C1C1B" stroke-opacity="0.12"/>
+  <g transform="translate(10, 8) scale(0.21875)">
+    <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+    <path d="M22 40 V30 A8 8 0 0 1 30 22 H40 M106 88 V98 A8 8 0 0 1 98 106 H88 M40 106 H30 A8 8 0 0 1 22 98 V88" fill="none" stroke="#FAFAF9" stroke-opacity="0.52" stroke-width="5.2" stroke-linecap="round"/>
+    <path d="M88 22 H98 A8 8 0 0 1 106 30 V40" fill="none" stroke="#F29166" stroke-opacity="0.88" stroke-width="5.2" stroke-linecap="round"/>
+    <rect x="37" y="36" width="14.5" height="56" rx="7.25" fill="#FAFAF9"/>
+    <path d="M57.5 65 L83.5 87" stroke="#FAFAF9" stroke-width="14.5" stroke-linecap="round"/>
+    <path d="M57.5 62 L83.5 41" stroke="url(#acc)" stroke-width="14.5" stroke-linecap="round"/>
+  </g>
+  <text x="50" y="27.5" fill="#1C1C1B" font-family="'Cascadia Mono', Consolas, ui-monospace, monospace" font-size="16" font-weight="600" letter-spacing="0.2">KinoCap</text>
+</svg>

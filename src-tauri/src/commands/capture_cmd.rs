@@ -1078,6 +1078,24 @@ pub fn set_region_selector_state(
 }
 
 #[tauri::command]
+pub fn set_app_theme(app: AppHandle, theme: String) -> Result<(), AppError> {
+    let normalized = if theme == "dark" { "dark" } else { "light" };
+    let native_theme = if normalized == "dark" {
+        tauri::Theme::Dark
+    } else {
+        tauri::Theme::Light
+    };
+    for (_label, window) in app.webview_windows() {
+        let _ = window.set_theme(Some(native_theme));
+    }
+    let _ = app.emit(
+        "app://theme-changed",
+        serde_json::json!({ "theme": normalized }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
 pub fn switch_app_window(
     app: AppHandle,
     target: AppWindowTarget,
@@ -1129,6 +1147,7 @@ pub fn switch_app_window(
             if apply_window_stealth(&recorder) {
                 let _ = recorder.show();
                 let _ = recorder.set_focus();
+                let _ = app.emit_to(RECORDER_ISLAND_LABEL, "recorder://shown", ());
             } else {
                 let _ = recorder.hide();
                 eprintln!("[stealth] WDA_EXCLUDEFROMCAPTURE verification failed before showing recorder-island; keeping window hidden.");

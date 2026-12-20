@@ -9,6 +9,7 @@ import { LeftSidebar } from '../components/LeftSidebar';
 import { ShortcutsModal } from '../components/ShortcutsModal';
 import { TimelinePanel, type TimelineViewMode } from '../components/TimelinePanel';
 import { planAutoZooms } from '../core/autoZoomPlanner';
+import { persistAndBroadcastTheme } from '../core/themeSync';
 import {
   ASPECT_RATIO_TRANSITION_MS,
   type CanvasDimensions,
@@ -16,7 +17,7 @@ import {
   interpolateCanvasDimensions,
 } from '../core/canvasLayout';
 import {
-  applyScenePreset,
+  ASPECT_RATIO_LABELS,
   ASPECT_RATIO_OPTIONS,
   type CanvasPillState,
   computeAutoTimelineHeight,
@@ -27,9 +28,16 @@ import {
   formatTimecode,
   isEditableTarget,
   resolveEditorShortcut,
-  SCENE_PRESETS,
-  type ScenePresetId,
 } from '../core/editorWorkbench';
+import {
+  applyUserPresetToProject,
+  createUserPresetFromProject,
+  deleteUserPreset,
+  getDefaultUserPreset,
+  loadUserPresets,
+  setDefaultUserPreset,
+  type UserPreset,
+} from '../core/userPresets';
 import { PointerTrackEngine } from '../core/pointerTrack';
 import { computeZoomAnchorScrollLeft, TimelineMap } from '../core/timelineOps';
 import type { AppEventMap, AspectRatioPreset, Marker, ProjectSchema } from '../core/types';
@@ -57,6 +65,7 @@ import {
   setPreviewQuality,
   setPxPerSec,
   setSelection,
+  setTheme,
   setTool,
   showToast,
   splitClipAction,
@@ -123,6 +132,8 @@ export function EditorMainWindow() {
   const [timelineViewMode, setTimelineViewMode] = useState<TimelineViewMode>('video');
   const [waveformPeaks, setWaveformPeaks] = useState<readonly number[] | null>(null);
   const [isPresetOpen, setIsPresetOpen] = useState(false);
+  const [userPresets, setUserPresets] = useState<UserPreset[]>(() => loadUserPresets());
+  const [newPresetName, setNewPresetName] = useState('');
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [canvasPill, setCanvasPill] = useState<CanvasPillState | null>(null);
   const [stageSize, setStageSize] = useState(() => ({
@@ -164,9 +175,9 @@ export function EditorMainWindow() {
 
   const timelineMap = useMemo(() => new TimelineMap(project?.clips ?? []), [project?.clips]);
 
-  // Sync theme attribute on root element.
+  // Sync theme attribute across all windows and native Windows titlebar.
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    persistAndBroadcastTheme(theme);
   }, [theme]);
 
   // Track window viewport and auto-collapse sidebar when crossing <= 1280px.
@@ -338,6 +349,7 @@ export function EditorMainWindow() {
               pressScale: pointerEval.pressScale,
               clickPhase: pointerEval.clickPhase,
               style: currentProject.cursor.style,
+              clickEffect: currentProject.cursor.clickEffect,
               scale: currentProject.cursor.scale,
               cursorKind: pointerEval.cursorKind,
             }
@@ -370,6 +382,8 @@ export function EditorMainWindow() {
   );
 
   const aspectRatio = project?.appearance.aspectRatio ?? '16:9';
+  const sourceWidth = project?.sourceMedia.width ?? 0;
+  const sourceHeight = project?.sourceMedia.height ?? 0;
   const hasCanvas = project !== null && assetUrls !== null;
   const qualityScale = previewQuality === 'smooth' ? 0.5 : 1;
 
@@ -387,7 +401,10 @@ export function EditorMainWindow() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const target = scaleCanvasDims(getPreviewCanvasDimensions(aspectRatio), qualityScale);
+    const target = scaleCanvasDims(
+      getPreviewCanvasDimensions(aspectRatio, { width: sourceWidth, height: sourceHeight }),
+      qualityScale,
+    );
     const applySize = (dims: CanvasDimensions) => {
       canvasSizeRef.current = dims;
       if (canvas.width !== dims.width) canvas.width = dims.width;
@@ -435,7 +452,7 @@ export function EditorMainWindow() {
         aspectRafRef.current = null;
       }
     };
-  }, [aspectRatio, qualityScale, hasCanvas, renderAtTime]);
+  }, [aspectRatio, sourceWidth, sourceHeight, qualityScale, hasCanvas, renderAtTime]);
 
   useEffect(() => {
     if (!project) return;
@@ -523,16 +540,29 @@ export function EditorMainWindow() {
       ]);
 
       let nextProject = loaded.project;
-      if (autoPlanZoom && track) {
-        const zooms = planAutoZooms(track, nextProject.clips);
-        nextProject = { ...nextProject, zooms };
+      if (autoPlanZoom) {
+        const defaultPreset = getDefaultUserPreset(loadUserPresets());
+        if (defaultPreset) {
+          nextProject = applyUserPresetToProject(nextProject, defaultPreset);
+          if (defaultPreset.theme) {
+            setTheme(defaultPreset.theme);
+          }
+        }
+        if (track) {
+          const zooms = planAutoZooms(track, nextProject.clips);
+          nextProject = { ...nextProject, zooms };
+        }
         await ipcClient
           .saveProject({ projectFilePath: filePath, project: nextProject })
           .catch(() => {});
+        const zoomCount = nextProject.zooms.length;
+        const presetHint = defaultPreset ? `并已套用默认预设「${defaultPreset.name}」` : '';
         showToast(
-          zooms.length > 0
-            ? `已自动生成 ${zooms.length} 个运镜缩放块`
-            : '未检测到有效点击，未生成缩放块',
+          zoomCount > 0
+            ? `已自动生成 ${zoomCount} 个运镜缩放块${presetHint}`
+            : defaultPreset
+              ? `已套用默认预设「${defaultPreset.name}」`
+              : '未检测到有效点击，未生成缩放块',
         );
       }
 
@@ -619,7 +649,7 @@ export function EditorMainWindow() {
     try {
       const selected = await open({
         multiple: false,
-        filters: [{ name: 'XStudio 工程', extensions: ['xsc'] }],
+        filters: [{ name: 'KinoCap 工程', extensions: ['xsc'] }],
       });
       if (typeof selected === 'string') {
         await openProjectByPath(selected, false);
@@ -759,13 +789,40 @@ export function EditorMainWindow() {
     [handleUserSeek],
   );
 
-  const handleApplyPreset = (presetId: ScenePresetId) => {
-    handleApplyStep((prev) => applyScenePreset(prev, presetId));
-    setIsPresetOpen(false);
-    const preset = SCENE_PRESETS.find((p) => p.id === presetId);
-    if (preset) {
-      showToast(`已应用预设：${preset.name}`, 1800);
+  const handleSaveUserPreset = () => {
+    const current = getEditorState().project;
+    if (!current) return;
+    const trimmed = newPresetName.trim();
+    if (!trimmed) {
+      showToast('请先输入预设名称', 1600);
+      return;
     }
+    const nextList = createUserPresetFromProject(userPresets, trimmed, current, theme);
+    setUserPresets(nextList);
+    setNewPresetName('');
+    showToast(`已保存预设：${trimmed}`, 1800);
+  };
+
+  const handleApplyUserPreset = (preset: UserPreset) => {
+    handleApplyStep((prev) => applyUserPresetToProject(prev, preset));
+    if (preset.theme) {
+      setTheme(preset.theme);
+    }
+    setIsPresetOpen(false);
+    showToast(`已应用预设：${preset.name}`, 1800);
+  };
+
+  const handleToggleDefaultPreset = (presetId: string) => {
+    const nextList = setDefaultUserPreset(userPresets, presetId);
+    setUserPresets(nextList);
+    const active = getDefaultUserPreset(nextList);
+    showToast(active ? `已设「${active.name}」为默认预设` : '已取消默认预设', 1600);
+  };
+
+  const handleDeleteUserPreset = (preset: UserPreset) => {
+    const nextList = deleteUserPreset(userPresets, preset.id);
+    setUserPresets(nextList);
+    showToast(`已删除预设：${preset.name}`, 1600);
   };
 
   // Global Windows keyboard shortcuts.
@@ -962,13 +1019,20 @@ export function EditorMainWindow() {
             </svg>
           </button>
 
+          <img
+            className="editor-brand-lockup"
+            src={theme === 'dark' ? '/brand-lockup-dark.svg' : '/brand-lockup-light.svg'}
+            alt="KinoCap"
+            draggable={false}
+          />
+
           <button
             type="button"
             className="editor-title-btn"
             onClick={() => void handleOpenDialog()}
             title={project ? `${project.title}（点击打开其他工程）` : '点击打开 .xsc 工程'}
           >
-            {project ? project.title : 'XStudio 编辑器'}
+            {project ? project.title : 'KinoCap 编辑器'}
           </button>
 
           <button
@@ -1017,22 +1081,82 @@ export function EditorMainWindow() {
               aria-haspopup="menu"
               aria-expanded={isPresetOpen}
             >
-              场景预设 ▾
+              我的预设 ▾
             </button>
             {isPresetOpen && project ? (
               <div className="preset-menu" role="menu">
-                {SCENE_PRESETS.map((preset) => (
+                <div className="preset-create-row">
+                  <input
+                    type="text"
+                    className="preset-name-input"
+                    placeholder="输入名称保存当前设置..."
+                    maxLength={24}
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveUserPreset();
+                      }
+                    }}
+                  />
                   <button
-                    key={preset.id}
                     type="button"
-                    role="menuitem"
-                    className="preset-menu-item"
-                    onClick={() => handleApplyPreset(preset.id)}
+                    className="preset-save-btn"
+                    disabled={newPresetName.trim().length === 0}
+                    onClick={handleSaveUserPreset}
                   >
-                    <span className="preset-menu-name">{preset.name}</span>
-                    <span className="preset-menu-desc">{preset.description}</span>
+                    保存
                   </button>
-                ))}
+                </div>
+
+                {userPresets.length === 0 ? (
+                  <div className="preset-empty-tip">
+                    暂无已保存预设，调好右侧参数后输入名称即可保存
+                  </div>
+                ) : (
+                  <div className="preset-list">
+                    {userPresets.map((preset) => (
+                      <div key={preset.id} className="preset-item-row">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="preset-apply-btn"
+                          onClick={() => handleApplyUserPreset(preset)}
+                        >
+                          <span className="preset-menu-name">{preset.name}</span>
+                          <span className="preset-menu-desc">
+                            {ASPECT_RATIO_LABELS[preset.appearance.aspectRatio]} ·{' '}
+                            {preset.appearance.showBackground === false
+                              ? '无背景'
+                              : `边距 ${preset.appearance.padding}px`}
+                            {(preset.appearance.borderWidth ?? 0) > 0
+                              ? ` · ${preset.appearance.borderWidth}px 边`
+                              : ''}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="preset-action-btn"
+                          data-active={preset.isDefault}
+                          title={preset.isDefault ? '点击取消默认' : '设为新录制默认预设'}
+                          onClick={() => handleToggleDefaultPreset(preset.id)}
+                        >
+                          {preset.isDefault ? '默认' : '设默认'}
+                        </button>
+                        <button
+                          type="button"
+                          className="preset-action-btn danger"
+                          title="删除预设"
+                          aria-label={`删除预设 ${preset.name}`}
+                          onClick={() => handleDeleteUserPreset(preset)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : null}
           </div>
@@ -1185,7 +1309,7 @@ export function EditorMainWindow() {
                     >
                       {ASPECT_RATIO_OPTIONS.map((ratio) => (
                         <option key={ratio} value={ratio}>
-                          {ratio}
+                          {ASPECT_RATIO_LABELS[ratio]}
                         </option>
                       ))}
                     </select>

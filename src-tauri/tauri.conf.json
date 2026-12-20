@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "XStudio",
+  "productName": "KinoCap",
   "version": "0.1.0",
   "identifier": "com.xstudio.desktop",
   "build": {
@@ -35,7 +35,7 @@
       },
       {
         "label": "editor-main",
-        "title": "XStudio",
+        "title": "KinoCap",
         "visible": false,
         "width": 1440,
         "height": 900,
@@ -49,7 +49,7 @@
     "security": {
       "assetProtocol": {
         "enable": true,
-        "scope": ["$VIDEO/XStudio Projects/**"]
+        "scope": ["$VIDEO/XStudio Projects/**", "$VIDEO/KinoCap Projects/**"]
       }
     }
   },

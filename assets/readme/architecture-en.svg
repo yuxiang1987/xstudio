@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="290" viewBox="0 0 1200 290" role="img" aria-label="KinoCap Capture, Single-Source Compositing, and Streaming Export Architecture">
+  <title>KinoCap End-to-End Media Architecture</title>
+  <rect x="0" y="0" width="1200" height="290" rx="20" fill="#181817"/>
+  <rect x="1" y="1" width="1198" height="288" rx="19" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+
+  <text x="44" y="48" fill="#FAFAF9" font-family="'Segoe UI', system-ui, sans-serif" font-size="22" font-weight="700">End-to-End Media Architecture</text>
+  <text x="382" y="48" fill="#9E9D99" font-family="ui-monospace, Consolas, monospace" font-size="18">Single Source of Truth · Bundled FFmpeg Sidecar</text>
+
+  <rect x="44" y="76" width="332" height="176" rx="14" fill="#232322" stroke="#F29166" stroke-opacity="0.50" stroke-width="1.5"/>
+  <text x="68" y="114" fill="#F29166" font-family="'Segoe UI', system-ui, sans-serif" font-size="21" font-weight="700">01 · Native Capture</text>
+  <text x="68" y="150" fill="#FAFAF9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• WGC Full / Window / Freehand</text>
+  <text x="68" y="184" fill="#BEBDB9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• On-Demand WH_MOUSE_LL Hook</text>
+  <text x="68" y="218" fill="#BEBDB9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• Dual WASAPI + Silence Keepalive</text>
+
+  <path d="M388 164 H422 M414 156 L422 164 L414 172" fill="none" stroke="#F29166" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="434" y="76" width="332" height="176" rx="14" fill="#232322" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+  <text x="458" y="114" fill="#FAFAF9" font-family="'Segoe UI', system-ui, sans-serif" font-size="21" font-weight="700">02 · 6-Layer Compositor</text>
+  <text x="458" y="150" fill="#FAFAF9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• 240Hz Zero-Phase Spring Track</text>
+  <text x="458" y="184" fill="#BEBDB9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• 8 Vector Cursors &amp; 6 Click FX</text>
+  <text x="458" y="218" fill="#BEBDB9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• Auto Ratio / Inner Border / 3D</text>
+
+  <path d="M778 164 H812 M804 156 L812 164 L804 172" fill="none" stroke="#F29166" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <rect x="824" y="76" width="332" height="176" rx="14" fill="#232322" stroke="#4F8A5C" stroke-opacity="0.65" stroke-width="1.5"/>
+  <text x="848" y="114" fill="#6BB384" font-family="'Segoe UI', system-ui, sans-serif" font-size="21" font-weight="700">03 · Streaming Export</text>
+  <text x="848" y="150" fill="#FAFAF9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• OffscreenCanvas Worker Render</text>
+  <text x="848" y="184" fill="#BEBDB9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• Loopback Token Binary Stream</text>
+  <text x="848" y="218" fill="#BEBDB9" font-family="'Segoe UI', system-ui, sans-serif" font-size="18">• H.264 / HEVC hvc1 / M4A Ducking</text>
+</svg>

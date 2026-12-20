@@ -4,6 +4,7 @@
 import type {
   AppearanceConfig,
   BackgroundPresetId,
+  CursorClickEffect,
   CursorKind,
   CursorRenderStyle,
   NormalizedPoint,
@@ -23,6 +24,7 @@ export interface CompositeCursorState {
   pressScale: number;
   clickPhase: number | null;
   style: CursorRenderStyle;
+  clickEffect?: CursorClickEffect;
   scale: number;
   cursorKind?: CursorKind;
 }
@@ -48,6 +50,8 @@ export interface Rect {
 export const REFERENCE_SHORT_EDGE = 720;
 export const REFERENCE_PADDING_WIDTH = 1280;
 export const MIN_VISIBLE_CARD_EDGE_RATIO = 0.2;
+export const DEFAULT_BORDER_COLOR = '#FFFFFF';
+export const MAX_BORDER_WIDTH = 24;
 const CURSOR_VISIBILITY_EPSILON = 0.001;
 
 interface CachedShadowLayer {
@@ -399,6 +403,90 @@ function getCursorPath(kind: CursorKind | undefined): Path2D | null {
   return cachedCursorPaths[key];
 }
 
+const SPARK_ANGLES = [0.2, 1.15, 2.2, 3.15, 4.25, 5.35] as const;
+const SPARK_COLORS = ['#F29166', '#60A5FA', '#FBBF24', '#34D399', '#F472B6', '#A78BFA'] as const;
+
+function drawClickEffectLayer(
+  ctx: Render2DContext,
+  cx: number,
+  cy: number,
+  phase: number,
+  opacity: number,
+  effect: CursorClickEffect,
+  scaleFactor: number,
+): void {
+  if (effect === 'press') {
+    return;
+  }
+  const fade = clamp(opacity * (1 - phase), 0, 1);
+  if (fade <= CURSOR_VISIBILITY_EPSILON) {
+    return;
+  }
+
+  ctx.save();
+  if (effect === 'ring') {
+    const rippleRadius = (10 + phase * 34) * scaleFactor;
+    ctx.globalAlpha = clamp(fade * 0.85, 0, 1);
+    ctx.strokeStyle = '#DA7A52';
+    ctx.lineWidth = Math.max(1.5, 2.8 * scaleFactor);
+    ctx.beginPath();
+    ctx.arc(cx, cy, rippleRadius, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (effect === 'doubleRing') {
+    const r1 = (9 + phase * 34) * scaleFactor;
+    ctx.globalAlpha = clamp(fade * 0.88, 0, 1);
+    ctx.strokeStyle = '#F29166';
+    ctx.lineWidth = Math.max(1.4, 2.4 * scaleFactor);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r1, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (phase > 0.14) {
+      const p2 = clamp((phase - 0.14) / 0.86, 0, 1);
+      const r2 = (8 + p2 * 36) * scaleFactor;
+      ctx.globalAlpha = clamp(opacity * (1 - p2) * 0.72, 0, 1);
+      ctx.strokeStyle = '#FAFAF9';
+      ctx.lineWidth = Math.max(1.1, 1.8 * scaleFactor);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (effect === 'halo') {
+    const r = (12 + phase * 24) * scaleFactor;
+    ctx.globalAlpha = clamp(fade * 0.52, 0, 1);
+    ctx.fillStyle = '#F29166';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (effect === 'burst') {
+    const innerR = (8 + phase * 10) * scaleFactor;
+    const outerR = (16 + phase * 24) * scaleFactor;
+    ctx.globalAlpha = clamp(fade * 0.92, 0, 1);
+    ctx.strokeStyle = '#FBBF24';
+    ctx.lineWidth = Math.max(1.5, 2.4 * scaleFactor);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 8; i += 1) {
+      const angle = (i * Math.PI) / 4 + phase * 0.25;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(angle) * innerR, cy + Math.sin(angle) * innerR);
+      ctx.lineTo(cx + Math.cos(angle) * outerR, cy + Math.sin(angle) * outerR);
+      ctx.stroke();
+    }
+  } else if (effect === 'sparks') {
+    ctx.globalAlpha = clamp(fade * 0.95, 0, 1);
+    for (let i = 0; i < SPARK_ANGLES.length; i += 1) {
+      const angle = SPARK_ANGLES[i];
+      const dist = (8 + phase * (28 + (i % 3) * 6)) * scaleFactor;
+      const dotR = Math.max(1.4, (3.2 - phase * 1.4) * scaleFactor);
+      ctx.fillStyle = SPARK_COLORS[i];
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(angle) * dist, cy + Math.sin(angle) * dist, dotR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function drawCursorLayer(
   ctx: Render2DContext,
   cursor: CompositeCursorState,
@@ -425,15 +513,15 @@ function drawCursorLayer(
   const cy = contentY + cursor.position.y * contentH;
 
   if (cursor.clickPhase !== null && cursor.clickPhase >= 0 && cursor.clickPhase <= 1) {
-    const rippleRadius = (10 + cursor.clickPhase * 34) * scaleFactor;
-    ctx.save();
-    ctx.globalAlpha = clamp(cursor.opacity * (1 - cursor.clickPhase) * 0.85, 0, 1);
-    ctx.strokeStyle = '#DA7A52';
-    ctx.lineWidth = Math.max(1.5, 2.8 * scaleFactor);
-    ctx.beginPath();
-    ctx.arc(cx, cy, rippleRadius, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    drawClickEffectLayer(
+      ctx,
+      cx,
+      cy,
+      cursor.clickPhase,
+      cursor.opacity,
+      cursor.clickEffect ?? 'ring',
+      scaleFactor,
+    );
   }
 
   ctx.save();
@@ -452,11 +540,118 @@ function drawCursorLayer(
     ctx.arc(0, 0, 11, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-  } else {
+  } else if (cursor.style === 'white') {
     const path = getCursorPath(cursor.cursorKind);
     ctx.fillStyle = '#FFFFFF';
-    ctx.strokeStyle = '#111827';
+    ctx.strokeStyle = '#18181B';
     ctx.lineWidth = 1.6;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    if (path) {
+      ctx.fill(path);
+      ctx.stroke(path);
+    }
+  } else if (cursor.style === 'terracotta') {
+    const grad = ctx.createLinearGradient(0, 0, 14, 20);
+    grad.addColorStop(0, '#F29166');
+    grad.addColorStop(1, '#C4633F');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.7;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 19);
+    ctx.lineTo(5.5, 14.2);
+    ctx.lineTo(13.8, 13.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (cursor.style === 'gradient') {
+    const grad = ctx.createLinearGradient(0, 0, 16, 20);
+    grad.addColorStop(0, '#60A5FA');
+    grad.addColorStop(0.5, '#A78BFA');
+    grad.addColorStop(1, '#F472B6');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(15.5, 12.2);
+    ctx.lineTo(7.4, 13.5);
+    ctx.lineTo(2.4, 19.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else if (cursor.style === 'pencil') {
+    ctx.save();
+    ctx.rotate(-Math.PI / 4);
+    ctx.fillStyle = '#FDE68A';
+    ctx.strokeStyle = '#18181B';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(3.5, 6);
+    ctx.lineTo(-3.5, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#18181B';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(1.3, 2.4);
+    ctx.lineTo(-1.3, 2.4);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#FBBF24';
+    ctx.fillRect(-3.5, 6, 7, 13);
+    ctx.strokeRect(-3.5, 6, 7, 13);
+
+    ctx.fillStyle = '#F87171';
+    ctx.fillRect(-3.5, 19, 7, 3.6);
+    ctx.strokeRect(-3.5, 19, 7, 3.6);
+    ctx.restore();
+  } else if (cursor.style === 'hand') {
+    const path = getCursorPath('hand');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#18181B';
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    if (path) {
+      ctx.fill(path);
+      ctx.stroke(path);
+    }
+  } else if (cursor.style === 'neon') {
+    const path = getCursorPath(cursor.cursorKind);
+    if (path) {
+      ctx.save();
+      ctx.translate(2.6, 2.2);
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.78)';
+      ctx.fill(path);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(1.3, 1.1);
+      ctx.fillStyle = 'rgba(236, 72, 153, 0.78)';
+      ctx.fill(path);
+      ctx.restore();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#18181B';
+      ctx.lineWidth = 1.3;
+      ctx.lineJoin = 'round';
+      ctx.fill(path);
+      ctx.stroke(path);
+    }
+  } else {
+    const path = getCursorPath(cursor.cursorKind);
+    ctx.fillStyle = '#18181B';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.7;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     if (path) {
@@ -479,15 +674,34 @@ export function renderCompositeFrame(
   }
 
   const scaleFactor = Math.min(width, height) / REFERENCE_SHORT_EDGE;
+  const showBackground = appearance.showBackground !== false;
+  const borderWidth = clamp(
+    typeof appearance.borderWidth === 'number' && Number.isFinite(appearance.borderWidth)
+      ? appearance.borderWidth
+      : 0,
+    0,
+    MAX_BORDER_WIDTH,
+  );
+  const borderColor =
+    typeof appearance.borderColor === 'string' && appearance.borderColor.trim().length > 0
+      ? appearance.borderColor.trim()
+      : DEFAULT_BORDER_COLOR;
 
-  // Layer 1: diagonal gradient background.
+  // Layer 1: diagonal gradient background (or solid black base when background is disabled).
   ctx.save();
-  drawBackgroundLayer(ctx, width, height, appearance.backgroundId);
+  if (showBackground) {
+    drawBackgroundLayer(ctx, width, height, appearance.backgroundId);
+  } else {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, width, height);
+  }
   ctx.restore();
 
   // Layer 2: minimum visible card edge protection and camera zoom + deterministic 3D tilt transform.
   const rawHeaderH = getRawHeaderHeight(appearance.frameStyle, scaleFactor);
-  const requestedPadding = appearance.padding * (width / REFERENCE_PADDING_WIDTH);
+  const requestedPadding = showBackground
+    ? appearance.padding * (width / REFERENCE_PADDING_WIDTH)
+    : 0;
   const card = fitCardRect(
     width,
     height,
@@ -518,7 +732,7 @@ export function renderCompositeFrame(
 
   // Layer 3: rounded shadow base and clip region.
   const cornerRadius = Math.max(0, appearance.cornerRadius) * scaleFactor;
-  const shadowStrength = clamp(appearance.shadowIntensity, 0, 100) / 100;
+  const shadowStrength = showBackground ? clamp(appearance.shadowIntensity, 0, 100) / 100 : 0;
   if (shadowStrength > 0) {
     drawRoundedCardShadow(
       ctx,
@@ -564,6 +778,17 @@ export function renderCompositeFrame(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(frameImageSource, videoRect.x, videoRect.y, videoRect.width, videoRect.height);
+  }
+
+  // Optional inner border clipped strictly inside the rounded card contour.
+  if (borderWidth > 0) {
+    const scaledBorder = borderWidth * scaleFactor;
+    ctx.save();
+    traceRoundedRect(ctx, card.x, card.y, card.width, card.height, cornerRadius);
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = scaledBorder * 2;
+    ctx.stroke();
+    ctx.restore();
   }
 
   ctx.restore(); // End Layer 3 clip.

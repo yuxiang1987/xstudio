@@ -1,8 +1,8 @@
 {
   "project": "XStudio",
   "version": "1.0.0",
-  "updatedAt": "2026-12-20T10:32:53+08:00",
-  "currentPhaseId": "P7",
+  "updatedAt": "2026-12-20T13:18:31+08:00",
+  "currentPhaseId": "P8",
   "phases": [
     {
       "id": "P0",
@@ -113,6 +113,20 @@
       ],
       "exitGate": "xstudio.exe 本体 <= 15MB，内置裁剪版 FFmpeg Sidecar 的 NSIS 安装包在无外部 PATH 的非管理员纯净 Windows 沙盒全链路终验通过。",
       "acceptedAt": "2026-12-20T10:32:53+08:00 (qa-release-director: P7 全部 3 项任务(P7-T1..P7-T3)已核销且 exitGate 全部满足：xstudio.exe 9.18 MB <= 15 MB，内置 Gyan.dev FFmpeg 9.0.2 静态 Sidecar SHA-256 一致，生产态禁回退系统 PATH 红线稳固，纯净 PATH 安装/三格式导出 ffprobe/Job Object 强杀零僵尸/卸载保留用户工程目录全部实测通过，同意 P7 阶段准出并进入 V1.0 基线冻结待确认阶段。)"
+    },
+    {
+      "id": "P8",
+      "name": "V1.1 增量体验迭代期",
+      "category": "added",
+      "schedule": "V1.0 后增量迭代",
+      "durationDays": 1,
+      "status": "accepted",
+      "signOffDirectors": [
+        "product-design-director",
+        "frontend-editor-director"
+      ],
+      "exitGate": "新增的画布外观能力（背景显示开关、背景边距调节、视频区域内边框颜色与粗细）通过前后端单测与真机预览/导出核验，且旧版 project.xsc 工程零破坏兼容。",
+      "acceptedAt": "2026-12-20T13:18:31+08:00 (product-design-director: P8 全部 4 项 V1.1 体验与品牌升级任务均已核销，中英文美化 README 与原生 SVG 资产审计 0 问题，同意发布 KinoCap v1.1.0 稳定版。)"
     }
   ],
   "tasks": [
@@ -713,6 +727,94 @@
       "status": "verified",
       "evidence": "[qa-release-director 验收通过 @ 2026-12-20T10:32:53+08:00] 纯净 PATH(C:\\Windows\\System32;C:\\Windows) 隔离验证 ffmpeg/ffprobe/node/bun/cargo 均未找到；NSIS currentUser(RequestExecutionLevel user) 静默安装 XStudio_0.1.0_x64-setup.exe(62,415,308 B) 至 %LOCALAPPDATA%\\XStudio(exit 0, 5883ms, HKCU=1/HKLM=0, ProgramFiles=False)；xstudio.exe=9,623,040 B(9.18 MB <= 15 MB)，安装目录 ffmpeg.exe/ffprobe.exe SHA-256 与 SHA256SUMS.txt 完全一致；纯净 PATH 启动安装态 xstudio.exe(PID 7088) 存活 3s 后强杀残留 0；安装目录 Sidecar 三格式导出与 ffprobe 校验全绿(H.264 avc1 yuv420p 1080p30、HEVC hvc1 yuv420p 1080p30、M4A aac 240827bps 48kHz)；Win32 Job Object(0x2000) 挂载安装态 ffmpeg.exe(PID 5532) 强杀宿主(PID 2492) 500ms 后残留 0；纯净 PATH 卸载(exit 0) 清零安装目录/快捷方式/HKCU 注册表/进程且 Videos\\XStudio Projects(10项)完整保留；工作区 4 项基线命令全绿(cargo check 0、cargo test --lib 107/107、bun run typecheck 0、bun test 76/76)；终验报告归档 docs/P7-V1-RELEASE-REPORT.md 并披露宿主机 Administrator 账号与桌面人工 GUI 复核边界，未擅自 git commit/tag。",
       "completedAt": "2026-12-20T10:32:53+08:00"
+    },
+    {
+      "id": "P8-T1",
+      "phaseId": "P8",
+      "title": "新增背景显示开关、原比例画布、背景边距 0px 自动无样机与视频区域内边框（颜色与粗细）",
+      "summary": "在 AppearanceConfig 中新增向后兼容的 showBackground（默认 true）、borderWidth（0-24px，默认 0）、borderColor（默认 #FFFFFF）及 AspectRatioPreset::Auto（原比例）；在检查器背景页新增显示背景开关、在布局页支持原比例、背景边距（0px 自动切换无样机外框）与画面边框粗细/取色调节；在 canvasLayout.ts 与 compositeRenderer.ts 同源实现偶数对齐的原比例预览/导出、无背景零留白铺满与圆角内侧描边渲染。",
+      "assignee": "canvas-motion-engineer",
+      "reviewer": "frontend-editor-director",
+      "dependsOn": [
+        "P7-T3"
+      ],
+      "criticalPath": false,
+      "specRefs": [
+        "src/core/types.ts:75, 87-98",
+        "src-tauri/src/project/schema.rs:132-188",
+        "src/core/canvasLayout.ts:13-96",
+        "src/renderer/compositeRenderer.ts:481-598",
+        "src/components/InspectorPanel.tsx:167-425"
+      ],
+      "status": "verified",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认背景开关、原比例、0px自动无样机与画面内边框可用；bun test 78/78、cargo test --lib 107/107 通过。",
+      "completedAt": "2026-12-20T13:18:31+08:00"
+    },
+    {
+      "id": "P8-T2",
+      "phaseId": "P8",
+      "title": "品牌更名为 KinoCap、集成 A3 新图标、全窗口深浅主题同步及录屏细线框与自由框选升级",
+      "summary": "1) 跨窗口主题同步（localStorage + app://theme-changed + Rust set_app_theme 同步 Win32 原生标题栏暗黑模式）并修复深色模式下弹窗与原生 select/option 配色；2) 全屏与窗口待机态均持续显示 1.5px 细直角穿透线框并移除内部四圆角；3) 区域录制取消预设框，改为鼠标十字准星自由拖绘；4) 产出 A3 精修多尺寸 icon.ico 与浅/深品牌长条 SVG，将产品显示名与窗口标题统一升级为 KinoCap（保留 XStudio Projects 旧工程资产权限向后兼容）。",
+      "assignee": "timeline-workbench-engineer",
+      "reviewer": "product-design-director",
+      "dependsOn": [
+        "P8-T1"
+      ],
+      "criticalPath": false,
+      "specRefs": [
+        "src/core/themeSync.ts:1-86",
+        "src-tauri/src/commands/capture_cmd.rs:1080-1097",
+        "src/windows/RegionSelectorWindow.tsx:1-585",
+        "src/windows/RecorderIslandWindow.tsx:475-545",
+        "src/windows/EditorMainWindow.tsx:168-174, 970-985",
+        "src-tauri/tauri.conf.json:3, 38, 52"
+      ],
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认 KinoCap 新品牌、A3 图标、跨窗口与标题栏主题同步、1.5px 细直角线框与自由框选可用。",
+      "completedAt": "2026-12-20T13:18:31+08:00"
+    },
+    {
+      "id": "P8-T3",
+      "phaseId": "P8",
+      "title": "将场景预设改为自定义「我的预设」、区域 Esc 保持区域模式并增强时间轴波形可见度",
+      "summary": "新增 src/core/userPresets.ts 支持命名保存多套个人预设（含外观/光标/声音）、一键应用、设为默认（新录制自动套用）及删除；区域录制按 Esc 取消选区时保持区域模式以便直接切换副屏框选；提升时间轴波形带高度（26%->54%）与线宽（1.2->1.6）。",
+      "assignee": "timeline-workbench-engineer",
+      "reviewer": "product-design-director",
+      "dependsOn": [
+        "P8-T2"
+      ],
+      "criticalPath": false,
+      "specRefs": [
+        "src/core/userPresets.ts:1-110",
+        "src/windows/EditorMainWindow.tsx:530-556, 770-805, 1060-1145",
+        "src/windows/RecorderIslandWindow.tsx:361-368, 448-455",
+        "src/styles/app.css:596-710, 2005-2020"
+      ],
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认我的预设、区域 Esc 保持区域模式与波形可见度增强可用。",
+      "completedAt": "2026-12-20T13:18:31+08:00"
+    },
+    {
+      "id": "P8-T4",
+      "phaseId": "P8",
+      "title": "修复首启主题覆盖与灵动岛默认全屏线框时机，落地 8 款矢量光标样式与 6 款点击动效",
+      "summary": "1) 修复 editorStore 初始 theme 硬编码 light 导致冷启动重置 localStorage 深色主题的问题，并在 UserPreset 中同步保存与恢复主题；2) 新增 region-selector://ready 与 recorder://shown 握手重发机制，确保灵动岛首启与切回时默认全屏线框立即显示；3) 扩展 CursorRenderStyle 至 8 款矢量样式 + 隐藏，新增 6 款确定性点击动效并接入预览/导出同源渲染器与检查器 UI。",
+      "assignee": "canvas-motion-engineer",
+      "reviewer": "frontend-editor-director",
+      "dependsOn": [
+        "P8-T3"
+      ],
+      "criticalPath": false,
+      "specRefs": [
+        "src/store/editorStore.ts:68-75, 205-215",
+        "src/windows/RecorderIslandWindow.tsx:165-175, 360-395, 495-525",
+        "src/renderer/compositeRenderer.ts:404-605",
+        "src/components/InspectorPanel.tsx:30-150, 580-660",
+        "src-tauri/src/project/schema.rs:190-220"
+      ],
+      "status": "verified",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人确认 8 款矢量光标、6 款点击动效、主题持久化修复与灵动岛首启全屏细线框全部验收通过，批准发布首个稳定版。",
+      "completedAt": "2026-12-20T13:18:31+08:00"
     }
   ]
 }

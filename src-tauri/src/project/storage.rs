@@ -6,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::commands::error::{AppError, AppErrorCode};
 use crate::commands::project_cmd::ProjectAssetUrls;
 use crate::project::schema::{
-    AppearanceConfig, AspectRatioPreset, AudioMixConfig, BackgroundPresetId, CursorConfig,
-    CursorRenderStyle, ExportConfig, ExportFormat, ExportResolution, FrameStyle, Marker,
-    PointerTrackFile, ProjectSchema, SourceMediaInfo, TimelineClip,
+    AppearanceConfig, AspectRatioPreset, AudioMixConfig, BackgroundPresetId, CursorClickEffect,
+    CursorConfig, CursorRenderStyle, ExportConfig, ExportFormat, ExportResolution, FrameStyle,
+    Marker, PointerTrackFile, ProjectSchema, SourceMediaInfo, TimelineClip,
 };
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -404,10 +404,13 @@ pub fn build_initial_project(params: InitialProjectParams) -> ProjectSchema {
         zooms: Vec::new(),
         appearance: AppearanceConfig {
             background_id: BackgroundPresetId::Ocean,
+            show_background: true,
             aspect_ratio: AspectRatioPreset::Ratio16x9,
             padding: 54.0,
             corner_radius: 16.0,
             shadow_intensity: 38.0,
+            border_width: 0.0,
+            border_color: "#FFFFFF".to_string(),
             frame_style: FrameStyle::Win11,
             tilt_3d: false,
         },
@@ -416,6 +419,7 @@ pub fn build_initial_project(params: InitialProjectParams) -> ProjectSchema {
             scale: 1.35,
             smoothness: 0.7,
             click_ripple: true,
+            click_effect: CursorClickEffect::Ring,
             auto_hide_idle: false,
         },
         audio_mix: AudioMixConfig {

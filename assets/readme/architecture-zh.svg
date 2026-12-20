@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="290" viewBox="0 0 1200 290" role="img" aria-label="KinoCap 核心采集、同源渲染与流式导出架构">
+  <title>KinoCap 核心端到端音画架构</title>
+  <rect x="0" y="0" width="1200" height="290" rx="20" fill="#181817"/>
+  <rect x="1" y="1" width="1198" height="288" rx="19" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+
+  <text x="44" y="48" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="22" font-weight="700">核心端到端音画架构</text>
+  <text x="278" y="48" fill="#9E9D99" font-family="ui-monospace, Consolas, monospace" font-size="18">Zero-Copy Pipeline · Single Source of Truth</text>
+
+  <!-- Stage 1 -->
+  <rect x="44" y="76" width="332" height="176" rx="14" fill="#232322" stroke="#F29166" stroke-opacity="0.50" stroke-width="1.5"/>
+  <text x="68" y="114" fill="#F29166" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="22" font-weight="700">01 · 原生无光标采集</text>
+  <text x="68" y="150" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• WGC 全屏 / 单窗口 / 自由框选</text>
+  <text x="68" y="184" fill="#BEBDB9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• WH_MOUSE_LL 按需轨迹采样</text>
+  <text x="68" y="218" fill="#BEBDB9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• WASAPI 双轨音频 + 静音保活</text>
+
+  <!-- Arrow 1 -->
+  <path d="M388 164 H422 M414 156 L422 164 L414 172" fill="none" stroke="#F29166" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Stage 2 -->
+  <rect x="434" y="76" width="332" height="176" rx="14" fill="#232322" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+  <text x="458" y="114" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="22" font-weight="700">02 · 6 层同源合成引擎</text>
+  <text x="458" y="150" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• 240Hz 零相位弹簧光标平滑</text>
+  <text x="458" y="184" fill="#BEBDB9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• 8 款矢量光标与 6 款点击动效</text>
+  <text x="458" y="218" fill="#BEBDB9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• 背景 / 原比例 / 内边框 / 样机</text>
+
+  <!-- Arrow 2 -->
+  <path d="M778 164 H812 M804 156 L812 164 L804 172" fill="none" stroke="#F29166" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Stage 3 -->
+  <rect x="824" y="76" width="332" height="176" rx="14" fill="#232322" stroke="#4F8A5C" stroke-opacity="0.65" stroke-width="1.5"/>
+  <text x="848" y="114" fill="#6BB384" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="22" font-weight="700">03 · 离线流式 Sidecar 导出</text>
+  <text x="848" y="150" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• OffscreenCanvas Worker 渲染</text>
+  <text x="848" y="184" fill="#BEBDB9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• 127.0.0.1 一次性令牌二进制流</text>
+  <text x="848" y="218" fill="#BEBDB9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="19">• H.264 / HEVC hvc1 / M4A 混音</text>
+</svg>

@@ -72,7 +72,7 @@ export interface ZoomClip {
   easing: ZoomEasing;
 }
 
-export type AspectRatioPreset = '16:9' | '9:16' | '1:1' | '4:3';
+export type AspectRatioPreset = 'auto' | '16:9' | '9:16' | '1:1' | '4:3';
 export type FrameStyle = 'none' | 'win11' | 'browser';
 export type BackgroundPresetId =
   | 'ocean'
@@ -86,21 +86,36 @@ export type BackgroundPresetId =
 
 export interface AppearanceConfig {
   backgroundId: BackgroundPresetId;
+  showBackground?: boolean;
   aspectRatio: AspectRatioPreset;
   padding: number;
   cornerRadius: number;
   shadowIntensity: number;
+  borderWidth?: number;
+  borderColor?: string;
   frameStyle: FrameStyle;
   tilt3D: boolean;
 }
 
-export type CursorRenderStyle = 'system' | 'dot' | 'hidden';
+export type CursorRenderStyle =
+  | 'system'
+  | 'white'
+  | 'terracotta'
+  | 'gradient'
+  | 'dot'
+  | 'pencil'
+  | 'hand'
+  | 'neon'
+  | 'hidden';
+
+export type CursorClickEffect = 'press' | 'ring' | 'doubleRing' | 'halo' | 'burst' | 'sparks';
 
 export interface CursorConfig {
   style: CursorRenderStyle;
   scale: number;
   smoothness: number;
   clickRipple: boolean;
+  clickEffect?: CursorClickEffect;
   autoHideIdle: boolean;
 }
 

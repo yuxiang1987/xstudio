@@ -103,6 +103,7 @@ describe('SCENE_PRESETS and applyScenePreset', () => {
     const vertical = applyScenePreset(project, 'violet-vertical');
     expect(vertical.appearance).toEqual({
       backgroundId: 'violet',
+      showBackground: true,
       aspectRatio: '9:16',
       padding: 28,
       cornerRadius: 14,

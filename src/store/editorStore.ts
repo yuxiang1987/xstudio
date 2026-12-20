@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from 'react';
 import type { InspectorRoute } from '../core/editorWorkbench';
 import { DEFAULT_HISTORY_LIMIT, HistoryStack } from '../core/historyStack';
+import { getStoredTheme } from '../core/themeSync';
 import {
   addManualZoomClip,
   removeZoomClip,
@@ -67,7 +68,7 @@ let state: EditorState = {
   snapEnabled: true,
   isPlaying: false,
   isExportOpen: false,
-  theme: 'light',
+  theme: getStoredTheme(),
   previewQuality: 'original',
   canUndo: false,
   canRedo: false,
@@ -200,6 +201,12 @@ export function setIsPlaying(isPlaying: boolean): void {
 
 export function setIsExportOpen(isExportOpen: boolean): void {
   setState({ isExportOpen });
+}
+
+export function setTheme(theme: ThemeMode): void {
+  if (theme !== state.theme) {
+    setState({ theme });
+  }
 }
 
 export function toggleTheme(): void {

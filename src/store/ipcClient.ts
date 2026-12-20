@@ -37,6 +37,7 @@ export const ipcClient = {
     projectFilePath?: string;
     autoPlanZoom?: boolean;
   }) => invoke<void>('switch_app_window', args),
+  setAppTheme: (args: { theme: 'light' | 'dark' }) => invoke<void>('set_app_theme', args),
   startRecording: (request: StartRecordingRequest) =>
     invoke<StartRecordingResponse>('start_recording', { request }),
   cancelCountdown: () => invoke<void>('cancel_countdown'),

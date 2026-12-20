@@ -130,6 +130,8 @@ pub struct ZoomClip {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AspectRatioPreset {
+    #[serde(rename = "auto")]
+    Auto,
     #[serde(rename = "16:9")]
     Ratio16x9,
     #[serde(rename = "9:16")]
@@ -161,14 +163,28 @@ pub enum BackgroundPresetId {
     Mint,
 }
 
+fn default_show_background() -> bool {
+    true
+}
+
+fn default_border_color() -> String {
+    "#FFFFFF".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppearanceConfig {
     pub background_id: BackgroundPresetId,
+    #[serde(default = "default_show_background")]
+    pub show_background: bool,
     pub aspect_ratio: AspectRatioPreset,
     pub padding: f64,
     pub corner_radius: f64,
     pub shadow_intensity: f64,
+    #[serde(default)]
+    pub border_width: f64,
+    #[serde(default = "default_border_color")]
+    pub border_color: String,
     pub frame_style: FrameStyle,
     #[serde(rename = "tilt3D")]
     pub tilt_3d: bool,
@@ -178,8 +194,29 @@ pub struct AppearanceConfig {
 #[serde(rename_all = "camelCase")]
 pub enum CursorRenderStyle {
     System,
+    White,
+    Terracotta,
+    Gradient,
     Dot,
+    Pencil,
+    Hand,
+    Neon,
     Hidden,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorClickEffect {
+    Press,
+    Ring,
+    DoubleRing,
+    Halo,
+    Burst,
+    Sparks,
+}
+
+fn default_click_effect() -> CursorClickEffect {
+    CursorClickEffect::Ring
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -189,6 +226,8 @@ pub struct CursorConfig {
     pub scale: f64,
     pub smoothness: f64,
     pub click_ripple: bool,
+    #[serde(default = "default_click_effect")]
+    pub click_effect: CursorClickEffect,
     pub auto_hide_idle: bool,
 }
 
@@ -251,6 +290,7 @@ mod tests {
 
     #[test]
     fn serializes_special_enum_literals_and_tilt3d() {
+        assert_eq!(serde_json::to_value(AspectRatioPreset::Auto).unwrap(), json!("auto"));
         assert_eq!(serde_json::to_value(AspectRatioPreset::Ratio16x9).unwrap(), json!("16:9"));
         assert_eq!(serde_json::to_value(AspectRatioPreset::Ratio9x16).unwrap(), json!("9:16"));
         assert_eq!(serde_json::to_value(AspectRatioPreset::Ratio1x1).unwrap(), json!("1:1"));
@@ -318,10 +358,13 @@ mod tests {
             }],
             appearance: AppearanceConfig {
                 background_id: BackgroundPresetId::Ocean,
+                show_background: true,
                 aspect_ratio: AspectRatioPreset::Ratio16x9,
                 padding: 54.0,
                 corner_radius: 16.0,
                 shadow_intensity: 38.0,
+                border_width: 0.0,
+                border_color: "#FFFFFF".to_string(),
                 frame_style: FrameStyle::Win11,
                 tilt_3d: false,
             },
@@ -330,6 +373,7 @@ mod tests {
                 scale: 1.35,
                 smoothness: 0.7,
                 click_ripple: true,
+                click_effect: CursorClickEffect::Ring,
                 auto_hide_idle: false,
             },
             audio_mix: AudioMixConfig {
@@ -353,8 +397,19 @@ mod tests {
         assert_eq!(value["exportPreset"]["format"], "mp4_h264");
         assert_eq!(value["exportPreset"]["resolution"], "1080p");
 
-        let roundtrip: ProjectSchema = serde_json::from_value(value).unwrap();
+        let roundtrip: ProjectSchema = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(roundtrip, project);
+
+        // Legacy project.xsc without showBackground / borderWidth / borderColor must deserialize with safe defaults.
+        let mut legacy_val = value;
+        let legacy_app = legacy_val["appearance"].as_object_mut().unwrap();
+        legacy_app.remove("showBackground");
+        legacy_app.remove("borderWidth");
+        legacy_app.remove("borderColor");
+        let legacy_rt: ProjectSchema = serde_json::from_value(legacy_val).unwrap();
+        assert!(legacy_rt.appearance.show_background);
+        assert_eq!(legacy_rt.appearance.border_width, 0.0);
+        assert_eq!(legacy_rt.appearance.border_color, "#FFFFFF");
 
         let track = PointerTrackFile {
             schema_version: 1,

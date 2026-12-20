@@ -199,4 +199,70 @@ describe('compositeRenderer pure helpers', () => {
       (globalThis as unknown as { Path2D: unknown }).Path2D = originalPath2D;
     }
   });
+
+  test('supports disabling background layer and drawing clipped inner border with custom color and width', () => {
+    let gradientCount = 0;
+    const fillRects: Array<{ style: string; x: number; y: number; w: number; h: number }> = [];
+    const strokes: Array<{ style: string; width: number }> = [];
+
+    const mockCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arcTo: () => {},
+      arc: () => {},
+      clip: () => {},
+      translate: () => {},
+      transform: () => {},
+      scale: () => {},
+      rotate: () => {},
+      createLinearGradient: () => {
+        gradientCount += 1;
+        return { addColorStop: () => {} };
+      },
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        fillRects.push({ style: String(mockCtx.fillStyle), x, y, w, h });
+      },
+      stroke: () => {
+        strokes.push({ style: String(mockCtx.strokeStyle), width: mockCtx.lineWidth });
+      },
+      fill: () => {},
+    } as unknown as Render2DContext;
+
+    renderCompositeFrame(mockCtx, null, {
+      width: 1280,
+      height: 720,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      appearance: {
+        backgroundId: 'cobalt',
+        showBackground: false,
+        aspectRatio: '16:9',
+        padding: 80,
+        cornerRadius: 12,
+        shadowIntensity: 50,
+        borderWidth: 6,
+        borderColor: '#3B82F6',
+        frameStyle: 'none',
+        tilt3D: false,
+      },
+      zoom: { scale: 1, focus: { x: 0.5, y: 0.5 } },
+      cursor: null,
+    });
+
+    expect(gradientCount).toBe(0);
+    // Layer 1 solid black base covers full canvas, Layer 5 video fill covers full 1280x720 (effective padding = 0).
+    expect(fillRects[0]).toEqual({ style: '#000000', x: 0, y: 0, w: 1280, h: 720 });
+    expect(fillRects[1]).toEqual({ style: '#0b0f17', x: 0, y: 0, w: 1280, h: 720 });
+    // Inner border strokes with 2x width inside clip so visible inner thickness equals 6px at 720p reference scale.
+    expect(strokes).toContainEqual({ style: '#3B82F6', width: 12 });
+  });
 });

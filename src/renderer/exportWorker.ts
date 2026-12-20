@@ -264,6 +264,7 @@ export async function runExport(
                 pressScale: pointerEval.pressScale,
                 clickPhase: pointerEval.clickPhase,
                 style: project.cursor.style,
+                clickEffect: project.cursor.clickEffect,
                 scale: project.cursor.scale,
                 cursorKind: pointerEval.cursorKind,
               }

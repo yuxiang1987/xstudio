@@ -156,7 +156,7 @@ fn resolve_media_binary_with_policy(
     } else {
         Err(AppError {
             code: AppErrorCode::FfmpegNotFound,
-            message: format!("未找到应用内置的 {plain_name} 编码组件，请重新安装 XStudio"),
+            message: format!("未找到应用内置的 {plain_name} 编码组件，请重新安装 KinoCap"),
             detail: Some(format!(
                 "生产模式已禁用系统 PATH 回退，仅检查程序同目录的 {sidecar_name} 与 {plain_name}"
             )),

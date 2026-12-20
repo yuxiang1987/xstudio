@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-label="KinoCap Windows 桌面端自动运镜录屏与剪辑工作室">
+  <title>KinoCap Windows 原生自动运镜录屏与轻量剪辑工作室</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E1E1C"/>
+      <stop offset="55%" stop-color="#171716"/>
+      <stop offset="100%" stop-color="#111110"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="76%" cy="28%" r="55%">
+      <stop offset="0%" stop-color="#C4633F" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#C4633F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="acc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F29166"/>
+      <stop offset="100%" stop-color="#C4633F"/>
+    </linearGradient>
+    <linearGradient id="stageBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3A47"/>
+      <stop offset="50%" stop-color="#284C5C"/>
+      <stop offset="100%" stop-color="#152A33"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="440" rx="24" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1200" height="440" rx="24" fill="url(#glow)"/>
+  <rect x="1" y="1" width="1198" height="438" rx="23" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2"/>
+
+  <!-- 背景四角极简取景线 -->
+  <path d="M28 62 V38 A10 10 0 0 1 38 28 H62 M1138 28 H1162 A10 10 0 0 1 1172 38 V62 M1172 378 V402 A10 10 0 0 1 1162 412 H1138 M62 412 H38 A10 10 0 0 1 28 402 V378" fill="none" stroke="#FAFAF9" stroke-opacity="0.16" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- 左侧品牌图标 A3 -->
+  <g transform="translate(64, 70) scale(0.68)">
+    <rect x="4" y="4" width="120" height="120" rx="28" fill="#242422" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2.5"/>
+    <path d="M22 40 V30 A8 8 0 0 1 30 22 H40 M106 88 V98 A8 8 0 0 1 98 106 H88 M40 106 H30 A8 8 0 0 1 22 98 V88" fill="none" stroke="#FAFAF9" stroke-opacity="0.52" stroke-width="4.4" stroke-linecap="round"/>
+    <path d="M88 22 H98 A8 8 0 0 1 106 30 V40" fill="none" stroke="#F29166" stroke-opacity="0.90" stroke-width="4.4" stroke-linecap="round"/>
+    <rect x="37" y="36" width="14.5" height="56" rx="7.25" fill="#FAFAF9"/>
+    <path d="M57.5 65 L83.5 87" stroke="#FAFAF9" stroke-width="14.5" stroke-linecap="round"/>
+    <path d="M57.5 62 L83.5 41" stroke="url(#acc)" stroke-width="14.5" stroke-linecap="round"/>
+  </g>
+
+  <!-- 左侧标题与核心价值 -->
+  <text x="168" y="114" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="48" font-weight="700" letter-spacing="-0.5">KinoCap</text>
+  <rect x="378" y="83" width="88" height="32" rx="16" fill="#C4633F" fill-opacity="0.22" stroke="#F29166" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="422" y="105" text-anchor="middle" fill="#F29166" font-family="ui-monospace, Consolas, monospace" font-size="18" font-weight="600">v1.1.0</text>
+
+  <text x="64" y="206" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="28" font-weight="600">Windows 原生自动运镜录屏与轻量剪辑工作室</text>
+  <text x="64" y="246" fill="#BEBDB9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="20">WGC 无光标采集 · 240Hz 弹簧跟随运镜 · 离线流式 4K60 导出</text>
+
+  <!-- 核心指标胶囊 -->
+  <g transform="translate(64, 286)">
+    <rect x="0" y="0" width="172" height="44" rx="10" fill="#262624" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="86" y="29" text-anchor="middle" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="18" font-weight="600">Tauri 2 + Rust</text>
+
+    <rect x="186" y="0" width="184" height="44" rx="10" fill="#262624" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="278" y="29" text-anchor="middle" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="18" font-weight="600">本体 9.18 MB</text>
+
+    <rect x="384" y="0" width="182" height="44" rx="10" fill="#262624" stroke="#FFFFFF" stroke-opacity="0.10"/>
+    <text x="475" y="29" text-anchor="middle" fill="#FAFAF9" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="18" font-weight="600">离线免依赖打包</text>
+  </g>
+
+  <text x="64" y="376" fill="#9E9D99" font-family="ui-monospace, Consolas, monospace" font-size="18">音画同步实测偏差 4.00ms · 纯净无 PATH 环境开箱即用</text>
+
+  <!-- 右侧：产品原生工作台矢量预览 -->
+  <g transform="translate(684, 58)">
+    <!-- 编辑器外框 -->
+    <rect x="0" y="0" width="452" height="324" rx="16" fill="#232322" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+    <!-- 顶部工具栏 -->
+    <rect x="0" y="0" width="452" height="38" rx="16" fill="#2B2B29"/>
+    <rect x="0" y="24" width="452" height="14" fill="#2B2B29"/>
+    <circle cx="20" cy="19" r="5" fill="#FF5F56"/>
+    <circle cx="36" cy="19" r="5" fill="#FFBD2E"/>
+    <circle cx="52" cy="19" r="5" fill="#27C93F"/>
+    <rect x="378" y="9" width="58" height="20" rx="6" fill="url(#acc)"/>
+    <text x="407" y="23" text-anchor="middle" fill="#1B1B1A" font-family="'Segoe UI', 'Microsoft YaHei UI', sans-serif" font-size="12" font-weight="700">导出</text>
+
+    <!-- 预览舞台 -->
+    <rect x="14" y="50" width="320" height="184" rx="10" fill="url(#stageBg)"/>
+    <!-- 录屏内容卡片 + 暖白细边框 -->
+    <rect x="38" y="68" width="272" height="148" rx="10" fill="#14161A" stroke="#FAFAF9" stroke-opacity="0.75" stroke-width="2"/>
+    <!-- 模拟代码界面 -->
+    <rect x="54" y="86" width="84" height="8" rx="4" fill="#F29166" fill-opacity="0.85"/>
+    <rect x="54" y="104" width="160" height="7" rx="3.5" fill="#FAFAF9" fill-opacity="0.35"/>
+    <rect x="54" y="120" width="132" height="7" rx="3.5" fill="#FAFAF9" fill-opacity="0.25"/>
+    <rect x="54" y="136" width="188" height="7" rx="3.5" fill="#FAFAF9" fill-opacity="0.22"/>
+    <rect x="54" y="152" width="110" height="7" rx="3.5" fill="#60A5FA" fill-opacity="0.55"/>
+    <!-- 自动缩放焦点环 + 矢量光标 -->
+    <circle cx="232" cy="144" r="24" fill="none" stroke="#F29166" stroke-width="2.5" stroke-opacity="0.85"/>
+    <circle cx="232" cy="144" r="12" fill="#F29166" fill-opacity="0.28"/>
+    <path d="M232 144 L232 168 L238 162 L242 170 L245 168.5 L241 160.5 L249 160.5 Z" fill="#18181B" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
+
+    <!-- 右侧检查器示意 -->
+    <rect x="346" y="50" width="92" height="184" rx="10" fill="#1B1B1A" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <rect x="358" y="66" width="44" height="7" rx="3.5" fill="#FAFAF9" fill-opacity="0.65"/>
+    <rect x="358" y="84" width="68" height="22" rx="6" fill="#2A2A28"/>
+    <rect x="358" y="116" width="68" height="22" rx="6" fill="#2A2A28"/>
+    <rect x="358" y="148" width="68" height="22" rx="6" fill="#C4633F" fill-opacity="0.30" stroke="#F29166" stroke-opacity="0.65"/>
+    <rect x="358" y="182" width="68" height="6" rx="3" fill="#FAFAF9" fill-opacity="0.25"/>
+    <circle cx="402" cy="185" r="5" fill="#FAFAF9"/>
+
+    <!-- 底部三轨时间轴示意 -->
+    <rect x="14" y="246" width="424" height="64" rx="10" fill="#1B1B1A" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <!-- 主视频轨 -->
+    <rect x="26" y="256" width="196" height="20" rx="5" fill="#2D2D2B" stroke="#F29166" stroke-opacity="0.55"/>
+    <rect x="228" y="256" width="160" height="20" rx="5" fill="#2D2D2B" stroke="#FFFFFF" stroke-opacity="0.16"/>
+    <!-- 缩放运镜轨 -->
+    <rect x="64" y="282" width="76" height="18" rx="5" fill="#4F8A5C" fill-opacity="0.35" stroke="#4F8A5C"/>
+    <rect x="256" y="282" width="92" height="18" rx="5" fill="#4F8A5C" fill-opacity="0.35" stroke="#4F8A5C"/>
+    <!-- 播放头 -->
+    <line x1="202" y1="248" x2="202" y2="308" stroke="#F29166" stroke-width="2"/>
+    <circle cx="202" cy="249" r="4" fill="#F29166"/>
+  </g>
+</svg>

@@ -43,6 +43,7 @@ export const SCENE_PRESETS: readonly ScenePreset[] = [
     description: '16:9 · 留白 54 · Win11',
     appearance: {
       backgroundId: 'cobalt',
+      showBackground: true,
       aspectRatio: '16:9',
       padding: 54,
       cornerRadius: 16,
@@ -56,6 +57,7 @@ export const SCENE_PRESETS: readonly ScenePreset[] = [
     description: '16:9 · 留白 64 · 浏览器',
     appearance: {
       backgroundId: 'warmpaper',
+      showBackground: true,
       aspectRatio: '16:9',
       padding: 64,
       cornerRadius: 18,
@@ -69,6 +71,7 @@ export const SCENE_PRESETS: readonly ScenePreset[] = [
     description: '16:9 · 留白 58 · 3D',
     appearance: {
       backgroundId: 'sunset',
+      showBackground: true,
       aspectRatio: '16:9',
       padding: 58,
       cornerRadius: 18,
@@ -82,6 +85,7 @@ export const SCENE_PRESETS: readonly ScenePreset[] = [
     description: '9:16 · 留白 28 · 无外框',
     appearance: {
       backgroundId: 'violet',
+      showBackground: true,
       aspectRatio: '9:16',
       padding: 28,
       cornerRadius: 14,
@@ -127,7 +131,29 @@ export const BACKGROUND_IDS: readonly BackgroundPresetId[] = [
   'mint',
 ];
 
-export const ASPECT_RATIO_OPTIONS: readonly AspectRatioPreset[] = ['16:9', '9:16', '1:1', '4:3'];
+export const ASPECT_RATIO_OPTIONS: readonly AspectRatioPreset[] = [
+  'auto',
+  '16:9',
+  '9:16',
+  '1:1',
+  '4:3',
+];
+
+export const ASPECT_RATIO_LABELS: Record<AspectRatioPreset, string> = {
+  auto: '原比例',
+  '16:9': '16:9',
+  '9:16': '9:16',
+  '1:1': '1:1',
+  '4:3': '4:3',
+};
+
+export const ASPECT_RATIO_SHORT_LABELS: Record<AspectRatioPreset, string> = {
+  auto: '原比',
+  '16:9': '16:9',
+  '9:16': '9:16',
+  '1:1': '1:1',
+  '4:3': '4:3',
+};
 
 export const FRAME_STYLE_LABELS: Record<FrameStyle, string> = {
   none: '无外框',

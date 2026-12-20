@@ -17,9 +17,9 @@ use crate::media::export_pipeline::{
 use crate::media::ffmpeg_cmd::{resolve_media_binary, spawn_media_command};
 use crate::media::hw_probe::probe_all_encoders;
 use crate::project::schema::{
-    AppearanceConfig, AspectRatioPreset, AudioMixConfig, BackgroundPresetId, CursorConfig,
-    CursorRenderStyle, ExportConfig, ExportFormat, ExportResolution, FrameStyle, ProjectSchema,
-    SourceMediaInfo, TimelineClip,
+    AppearanceConfig, AspectRatioPreset, AudioMixConfig, BackgroundPresetId, CursorClickEffect,
+    CursorConfig, CursorRenderStyle, ExportConfig, ExportFormat, ExportResolution, FrameStyle,
+    ProjectSchema, SourceMediaInfo, TimelineClip,
 };
 
 static QA_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -842,10 +842,13 @@ fn qa_export_containers_codecs_resolutions_m4a_and_save_raw() {
         zooms: vec![],
         appearance: AppearanceConfig {
             background_id: BackgroundPresetId::Ocean,
+            show_background: true,
             aspect_ratio: AspectRatioPreset::Ratio16x9,
             padding: 64.0,
             corner_radius: 16.0,
             shadow_intensity: 75.0,
+            border_width: 0.0,
+            border_color: "#FFFFFF".to_string(),
             frame_style: FrameStyle::Win11,
             tilt_3d: false,
         },
@@ -854,6 +857,7 @@ fn qa_export_containers_codecs_resolutions_m4a_and_save_raw() {
             scale: 1.0,
             smoothness: 0.65,
             click_ripple: true,
+            click_effect: CursorClickEffect::Ring,
             auto_hide_idle: true,
         },
         audio_mix: AudioMixConfig {

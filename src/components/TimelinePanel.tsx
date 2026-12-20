@@ -104,7 +104,7 @@ function ClipWaveform({
       preserveAspectRatio="none"
       aria-hidden="true"
     >
-      <path d={pathD} stroke="var(--waveform-ink)" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+      <path d={pathD} stroke="var(--waveform-ink)" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }

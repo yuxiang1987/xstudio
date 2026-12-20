@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
+import { subscribeAppTheme } from '../core/themeSync';
 import type { AppEventMap, RecorderPhase, RegionSelectorMode } from '../core/types';
 import { ipcClient } from '../store/ipcClient';
 
 const MIN_PHYS_WIDTH = 160;
 const MIN_PHYS_HEIGHT = 120;
-const HANDLE_CAPTURE_RADIUS = 16;
-const HANDLE_OUTER_RADIUS = 8; // 16px diameter
-const HANDLE_INNER_RADIUS = 5; // 10px diameter
-const VIEWFINDER_RADIUS = 16;
+const HANDLE_CAPTURE_RADIUS = 14;
+const HANDLE_OUTER_RADIUS = 5.5;
+const HANDLE_INNER_RADIUS = 3;
+const GUIDE_LINE_WIDTH = 1.5;
 
 type HandleId = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -67,17 +68,6 @@ function isInsideRect(px: number, py: number, r: Rect): boolean {
   return px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height;
 }
 
-function makeDefaultRect(vw: number, vh: number, minW: number, minH: number): Rect {
-  const width = Math.min(vw, Math.max(minW, Math.round(vw * 0.6)));
-  const height = Math.min(vh, Math.max(minH, Math.round(vh * 0.6)));
-  return {
-    x: Math.max(0, Math.round((vw - width) / 2)),
-    y: Math.max(0, Math.round((vh - height) / 2)),
-    width,
-    height,
-  };
-}
-
 function clampRect(r: Rect, vw: number, vh: number, minW: number, minH: number): Rect {
   const width = Math.min(vw, Math.max(minW, r.width));
   const height = Math.min(vh, Math.max(minH, r.height));
@@ -104,60 +94,6 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function drawCaptureViewfinder(
-  ctx: CanvasRenderingContext2D,
-  r: Rect,
-  inset: number,
-  color: string,
-) {
-  const minX = r.x + inset;
-  const minY = r.y + inset;
-  const maxX = r.x + r.width - inset;
-  const maxY = r.y + r.height - inset;
-  const w = maxX - minX;
-  const h = maxY - minY;
-  if (w < 8 || h < 8) return;
-
-  const arm = Math.min(28, w / 3, h / 3);
-  const rad = Math.min(VIEWFINDER_RADIUS, arm);
-
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  // Top-left
-  ctx.beginPath();
-  ctx.moveTo(minX, minY + arm);
-  ctx.arcTo(minX, minY, minX + arm, minY, rad);
-  ctx.lineTo(minX + arm, minY);
-  ctx.stroke();
-
-  // Top-right
-  ctx.beginPath();
-  ctx.moveTo(maxX - arm, minY);
-  ctx.arcTo(maxX, minY, maxX, minY + arm, rad);
-  ctx.lineTo(maxX, minY + arm);
-  ctx.stroke();
-
-  // Bottom-right
-  ctx.beginPath();
-  ctx.moveTo(maxX, maxY - arm);
-  ctx.arcTo(maxX, maxY, maxX - arm, maxY, rad);
-  ctx.lineTo(maxX - arm, maxY);
-  ctx.stroke();
-
-  // Bottom-left
-  ctx.beginPath();
-  ctx.moveTo(minX + arm, maxY);
-  ctx.arcTo(minX, maxY, minX, maxY - arm, rad);
-  ctx.lineTo(minX, maxY - arm);
-  ctx.stroke();
-
-  ctx.restore();
-}
-
 export function RegionSelectorWindow() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [phase, setPhase] = useState<RecorderPhase>('idle');
@@ -168,14 +104,7 @@ export function RegionSelectorWindow() {
   const modeRef = useRef<RegionSelectorMode>('region');
   const previewRectRef = useRef<Rect | null>(null);
   const badgeLabelRef = useRef<string | null>(null);
-  const rectRef = useRef<Rect>(
-    makeDefaultRect(
-      window.innerWidth || 1280,
-      window.innerHeight || 720,
-      Math.ceil(MIN_PHYS_WIDTH / (window.devicePixelRatio || 1)),
-      Math.ceil(MIN_PHYS_HEIGHT / (window.devicePixelRatio || 1)),
-    ),
-  );
+  const rectRef = useRef<Rect | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const phaseRef = useRef<RecorderPhase>('idle');
   const emitRafRef = useRef<number | null>(null);
@@ -194,8 +123,8 @@ export function RegionSelectorWindow() {
 
   const emitSelectionNow = useCallback(() => {
     const monitorId = monitorIdRef.current;
-    if (!monitorId) return;
     const r = rectRef.current;
+    if (!monitorId || !r) return;
     void emitTo('recorder-island', 'region-selector://selection-changed', {
       monitorId,
       x: Math.round(r.x),
@@ -238,7 +167,7 @@ export function RegionSelectorWindow() {
     const accent = isDark ? 'rgba(218, 122, 82, 0.96)' : 'rgba(196, 99, 63, 0.96)';
     const handleAccent = isDark ? 'rgba(218, 122, 82, 0.98)' : 'rgba(196, 99, 63, 0.98)';
 
-    // 全屏显示器切换预览 / 单窗口悬停与选中高亮预览（强制鼠标穿透，不压暗桌面）
+    // 全屏显示器预览 / 单窗口悬停与选中高亮预览（强制鼠标穿透，直角细线框，不压暗桌面）
     if (modeRef.current !== 'region') {
       const raw = previewRectRef.current ?? { x: 0, y: 0, width: vw, height: vh };
       const px = Math.max(0, Math.min(vw, raw.x));
@@ -247,26 +176,16 @@ export function RegionSelectorWindow() {
       const ph = Math.max(0, Math.min(vh - py, raw.height));
       if (pw >= 16 && ph >= 16) {
         const target: Rect = { x: px, y: py, width: pw, height: ph };
+        const half = GUIDE_LINE_WIDTH / 2;
 
         ctx.strokeStyle = accent;
-        ctx.lineWidth = 3;
+        ctx.lineWidth = GUIDE_LINE_WIDTH;
         ctx.strokeRect(
-          target.x + 1.5,
-          target.y + 1.5,
-          Math.max(0, target.width - 3),
-          Math.max(0, target.height - 3),
+          target.x + half,
+          target.y + half,
+          Math.max(0, target.width - GUIDE_LINE_WIDTH),
+          Math.max(0, target.height - GUIDE_LINE_WIDTH),
         );
-
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(
-          target.x + 3.5,
-          target.y + 3.5,
-          Math.max(0, target.width - 7),
-          Math.max(0, target.height - 7),
-        );
-
-        drawCaptureViewfinder(ctx, target, 8, accent);
 
         const badge = badgeLabelRef.current?.trim();
         if (badge) {
@@ -304,47 +223,77 @@ export function RegionSelectorWindow() {
       phaseRef.current === 'paused';
     const r = rectRef.current;
 
-    // Full-screen dim mask with transparent cutout
-    ctx.fillStyle = locked ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.25)';
+    // Full-screen dim mask
+    ctx.fillStyle = locked ? 'rgba(0, 0, 0, 0.42)' : 'rgba(0, 0, 0, 0.22)';
     ctx.fillRect(0, 0, vw, vh);
+
+    if (!r) {
+      if (!locked) {
+        const hint = '按住鼠标左键拖拽绘制录制区域 · Esc 取消';
+        ctx.font = '500 13px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+        const hintW = Math.ceil(ctx.measureText(hint).width + 32);
+        const hintH = 34;
+        const hintX = Math.round((vw - hintW) / 2);
+        const hintY = Math.round(Math.min(Math.max(48, vh * 0.14), vh - hintH - 24));
+        drawRoundedRect(ctx, hintX, hintY, hintW, hintH, 9);
+        ctx.fillStyle = 'rgba(20, 20, 19, 0.82)';
+        ctx.fill();
+        ctx.fillStyle = '#FAFAF9';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(hint, hintX + hintW / 2, hintY + hintH / 2 + 0.5);
+      }
+      ctx.restore();
+      return;
+    }
+
     ctx.clearRect(r.x, r.y, r.width, r.height);
+    const half = GUIDE_LINE_WIDTH / 2;
 
     if (locked) {
-      // Locked / recording guide frame: 3px terracotta solid + 1px white [7, 7] dashed overlay
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 3;
-      ctx.strokeRect(r.x + 1.5, r.y + 1.5, Math.max(0, r.width - 3), Math.max(0, r.height - 3));
+      ctx.lineWidth = GUIDE_LINE_WIDTH;
+      ctx.strokeRect(
+        r.x + half,
+        r.y + half,
+        Math.max(0, r.width - GUIDE_LINE_WIDTH),
+        Math.max(0, r.height - GUIDE_LINE_WIDTH),
+      );
 
       ctx.save();
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
       ctx.lineWidth = 1;
       ctx.setLineDash([7, 7]);
-      ctx.strokeRect(r.x + 1.5, r.y + 1.5, Math.max(0, r.width - 3), Math.max(0, r.height - 3));
+      ctx.strokeRect(
+        r.x + half,
+        r.y + half,
+        Math.max(0, r.width - GUIDE_LINE_WIDTH),
+        Math.max(0, r.height - GUIDE_LINE_WIDTH),
+      );
       ctx.restore();
     } else {
-      // Ready state: 3px outer terracotta border inset 1.5px + 1px inner white highlight inset +2px
+      // Crisp thin rectangular guide frame without inner rounded corner arcs
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 3;
-      ctx.strokeRect(r.x + 1.5, r.y + 1.5, Math.max(0, r.width - 3), Math.max(0, r.height - 3));
+      ctx.lineWidth = GUIDE_LINE_WIDTH;
+      ctx.strokeRect(
+        r.x + half,
+        r.y + half,
+        Math.max(0, r.width - GUIDE_LINE_WIDTH),
+        Math.max(0, r.height - GUIDE_LINE_WIDTH),
+      );
 
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(r.x + 3.5, r.y + 3.5, Math.max(0, r.width - 7), Math.max(0, r.height - 7));
+      if (!dragRef.current || dragRef.current.mode !== 'draw') {
+        for (const h of getHandlePoints(r)) {
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, HANDLE_OUTER_RADIUS, 0, Math.PI * 2);
+          ctx.fillStyle = handleAccent;
+          ctx.fill();
 
-      // CaptureViewfinder 4 rounded corner arcs (radius = 16px)
-      drawCaptureViewfinder(ctx, r, 6, accent);
-
-      // 8 circular resize handles (16px outer terracotta, 10px white core)
-      for (const h of getHandlePoints(r)) {
-        ctx.beginPath();
-        ctx.arc(h.x, h.y, HANDLE_OUTER_RADIUS, 0, Math.PI * 2);
-        ctx.fillStyle = handleAccent;
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.arc(h.x, h.y, HANDLE_INNER_RADIUS, 0, Math.PI * 2);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fill();
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, HANDLE_INNER_RADIUS, 0, Math.PI * 2);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fill();
+        }
       }
 
       // Center physical pixel size HUD pill (height 32px, padding-x 14px, radius 9px)
@@ -376,6 +325,12 @@ export function RegionSelectorWindow() {
   }, []);
 
   useEffect(() => {
+    return subscribeAppTheme(() => {
+      draw();
+    });
+  }, [draw]);
+
+  useEffect(() => {
     phaseRef.current = phase;
     draw();
   }, [phase, draw]);
@@ -383,7 +338,7 @@ export function RegionSelectorWindow() {
   useEffect(() => {
     const handleResize = () => {
       dpiRef.current = window.devicePixelRatio || dpiRef.current || 1;
-      if (modeRef.current !== 'region') {
+      if (modeRef.current !== 'region' || !rectRef.current) {
         draw();
         return;
       }
@@ -451,12 +406,14 @@ export function RegionSelectorWindow() {
           const vh = window.innerHeight || 1;
           const { minW, minH } = getMinLogical();
           if (prevMonitor !== monitorId || prevMode !== 'region') {
-            rectRef.current = makeDefaultRect(vw, vh, minW, minH);
-          } else {
+            rectRef.current = null;
+          } else if (rectRef.current) {
             rectRef.current = clampRect(rectRef.current, vw, vh, minW, minH);
           }
           draw();
-          emitSelectionNow();
+          if (rectRef.current) {
+            emitSelectionNow();
+          }
         });
       });
       if (!active) {
@@ -477,6 +434,7 @@ export function RegionSelectorWindow() {
         return;
       }
       unlisteners.push(u2);
+      void emitTo('recorder-island', 'region-selector://ready', {}).catch(() => {});
     };
 
     void setup();
@@ -498,16 +456,18 @@ export function RegionSelectorWindow() {
     const py = e.clientY;
     const r = rectRef.current;
 
-    const handle = hitTestHandle(px, py, r);
-    if (handle) {
-      dragRef.current = { mode: handle.id, startX: px, startY: py, origin: { ...r } };
-      setCursorStyle(handle.cursor);
-      return;
-    }
-    if (isInsideRect(px, py, r)) {
-      dragRef.current = { mode: 'move', startX: px, startY: py, origin: { ...r } };
-      setCursorStyle('grabbing');
-      return;
+    if (r) {
+      const handle = hitTestHandle(px, py, r);
+      if (handle) {
+        dragRef.current = { mode: handle.id, startX: px, startY: py, origin: { ...r } };
+        setCursorStyle(handle.cursor);
+        return;
+      }
+      if (isInsideRect(px, py, r)) {
+        dragRef.current = { mode: 'move', startX: px, startY: py, origin: { ...r } };
+        setCursorStyle('grabbing');
+        return;
+      }
     }
     dragRef.current = { mode: 'draw', startX: px, startY: py, origin: { x: px, y: py, width: 0, height: 0 } };
     setCursorStyle('crosshair');
@@ -524,11 +484,15 @@ export function RegionSelectorWindow() {
 
     if (!drag) {
       const r = rectRef.current;
-      const handle = hitTestHandle(px, py, r);
-      if (handle) {
-        setCursorStyle(handle.cursor);
-      } else if (isInsideRect(px, py, r)) {
-        setCursorStyle('grab');
+      if (r) {
+        const handle = hitTestHandle(px, py, r);
+        if (handle) {
+          setCursorStyle(handle.cursor);
+        } else if (isInsideRect(px, py, r)) {
+          setCursorStyle('grab');
+        } else {
+          setCursorStyle('crosshair');
+        }
       } else {
         setCursorStyle('crosshair');
       }
@@ -548,18 +512,12 @@ export function RegionSelectorWindow() {
       const y1 = Math.min(Math.max(0, drag.startY), vh);
       const x2 = Math.min(Math.max(0, px), vw);
       const y2 = Math.min(Math.max(0, py), vh);
-      next = clampRect(
-        {
-          x: Math.min(x1, x2),
-          y: Math.min(y1, y2),
-          width: Math.abs(x2 - x1),
-          height: Math.abs(y2 - y1),
-        },
-        vw,
-        vh,
-        minW,
-        minH,
-      );
+      next = {
+        x: Math.min(x1, x2),
+        y: Math.min(y1, y2),
+        width: Math.abs(x2 - x1),
+        height: Math.abs(y2 - y1),
+      };
     } else {
       let left = o.x;
       let top = o.y;
@@ -583,18 +541,35 @@ export function RegionSelectorWindow() {
 
     rectRef.current = next;
     draw();
-    scheduleEmitSelection();
+    if (drag.mode !== 'draw') {
+      scheduleEmitSelection();
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragRef.current) return;
+    const finishedDrag = dragRef.current;
+    if (!finishedDrag) return;
     dragRef.current = null;
     const canvas = canvasRef.current;
     if (canvas && canvas.hasPointerCapture(e.pointerId)) {
       canvas.releasePointerCapture(e.pointerId);
     }
+    if (finishedDrag.mode === 'draw') {
+      const r = rectRef.current;
+      if (!r || (r.width < 6 && r.height < 6)) {
+        rectRef.current = null;
+      } else {
+        const vw = window.innerWidth || 1;
+        const vh = window.innerHeight || 1;
+        const { minW, minH } = getMinLogical();
+        rectRef.current = clampRect(r, vw, vh, minW, minH);
+      }
+      draw();
+    }
     setCursorStyle('crosshair');
-    emitSelectionNow();
+    if (rectRef.current) {
+      emitSelectionNow();
+    }
   };
 
   return (

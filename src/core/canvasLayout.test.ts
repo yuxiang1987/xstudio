@@ -5,6 +5,7 @@ import {
   easeInOutCubic,
   getPreviewCanvasDimensions,
   interpolateCanvasDimensions,
+  resolveExportDimensions,
 } from './canvasLayout';
 
 describe('canvasLayout', () => {
@@ -39,5 +40,34 @@ describe('canvasLayout', () => {
 
     // Zero duration jumps directly to target.
     expect(interpolateCanvasDimensions(from, to, 0, 0)).toEqual(to);
+  });
+
+  test('computes even-aligned auto aspect ratio dimensions matching source video ratio', () => {
+    // 16:10 laptop capture (2560x1600)
+    expect(getPreviewCanvasDimensions('auto', { width: 2560, height: 1600 })).toEqual({
+      width: 1152,
+      height: 720,
+    });
+    expect(resolveExportDimensions('1080p', 'auto', { width: 2560, height: 1600 })).toEqual({
+      width: 1728,
+      height: 1080,
+    });
+    expect(resolveExportDimensions('2k', 'auto', { width: 2560, height: 1600 })).toEqual({
+      width: 2304,
+      height: 1440,
+    });
+
+    // Odd custom region capture (e.g. 1333x777) must still produce even dimensions.
+    const customExport = resolveExportDimensions('1080p', 'auto', { width: 1333, height: 777 });
+    expect(customExport.width % 2).toBe(0);
+    expect(customExport.height % 2).toBe(0);
+    expect(customExport.width).toBeLessThanOrEqual(1920);
+    expect(customExport.height).toBeLessThanOrEqual(1080);
+
+    // Standard 16:9 export stays exact 1920x1080.
+    expect(resolveExportDimensions('1080p', 'auto', { width: 1920, height: 1080 })).toEqual({
+      width: 1920,
+      height: 1080,
+    });
   });
 });

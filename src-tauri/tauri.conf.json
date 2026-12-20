@@ -60,6 +60,7 @@
     "externalBin": ["binaries/ffmpeg", "binaries/ffprobe"],
     "windows": {
       "nsis": {
+        "installerIcon": "icons/icon.ico",
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false

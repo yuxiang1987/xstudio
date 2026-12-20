@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>XStudio 视听打板测试页（Clapboard QA）</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: #000000;
+        color: #f3f4f6;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+        user-select: none;
+      }
+      .stage {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #000000;
+      }
+      #flash-box {
+        width: 320px;
+        height: 320px;
+        background: #000000;
+        border: 2px solid #262626;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        font-variant-numeric: tabular-nums;
+      }
+      #flash-box.flash-on {
+        background: #ffffff;
+        border-color: #ffffff;
+      }
+      #flash-box.flash-on .flash-label {
+        color: #000000;
+      }
+      .flash-label {
+        font-size: 16px;
+        color: #52525b;
+        letter-spacing: 0.08em;
+      }
+      .hud-top {
+        position: fixed;
+        top: 16px;
+        left: 20px;
+        right: 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        background: rgba(18, 18, 22, 0.9);
+        border: 1px solid #27272a;
+        border-radius: 10px;
+        padding: 10px 16px;
+        font-size: 13px;
+      }
+      .hud-title {
+        font-weight: 600;
+        color: #e4e4e7;
+      }
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      button {
+        appearance: none;
+        border: 1px solid #3f3f46;
+        background: #18181b;
+        color: #f4f4f5;
+        border-radius: 6px;
+        padding: 6px 12px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #27272a;
+      }
+      button.primary {
+        background: #2563eb;
+        border-color: #3b82f6;
+      }
+      button.primary:hover {
+        background: #1d4ed8;
+      }
+      button.active-mode {
+        border-color: #f59e0b;
+        color: #fcd34d;
+      }
+      .hud-bottom {
+        position: fixed;
+        bottom: 16px;
+        left: 20px;
+        right: 20px;
+        background: rgba(18, 18, 22, 0.9);
+        border: 1px solid #27272a;
+        border-radius: 10px;
+        padding: 12px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      .metrics {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+        color: #d4d4d8;
+      }
+      .metrics strong {
+        color: #ffffff;
+      }
+      .guide-banner {
+        padding: 6px 10px;
+        border-radius: 6px;
+        background: #18181b;
+        border: 1px solid #27272a;
+        color: #a1a1aa;
+      }
+      .guide-banner.silence {
+        border-color: #0ea5e9;
+        color: #7dd3fc;
+      }
+      .guide-banner.pause-hint {
+        border-color: #f59e0b;
+        color: #fde68a;
+      }
+      .guide-banner.done {
+        border-color: #22c55e;
+        color: #86efac;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="hud-top">
+      <div class="hud-title">XStudio 视听打板测试页（每 2.0s 1 帧白闪 + 50ms 1000Hz 正弦脉冲）</div>
+      <div class="controls">
+        <button id="btn-mode-12s" class="active-mode" type="button">12s 标准质检模式</button>
+        <button id="btn-mode-loop" type="button">连续循环模式</button>
+        <button id="btn-start" class="primary" type="button">开始打板 (Space)</button>
+        <button id="btn-reset" type="button">重置 (R)</button>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div id="flash-box">
+        <div class="flash-label" id="flash-label">CLAPBOARD</div>
+      </div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="metrics">
+        <span>模式：<strong id="metric-mode">12s 标准质检</strong></span>
+        <span>已运行：<strong id="metric-elapsed">0.000 s</strong></span>
+        <span>已触发打板：<strong id="metric-count">0</strong></span>
+        <span>上次触发：<strong id="metric-last">--</strong></span>
+      </div>
+      <div class="guide-banner" id="guide-banner">
+        就绪：点击「开始打板」后，0~4s 正常打板（0.5s、2.5s），4~7s 静音窗口，第 8s 提示执行暂停 2s 后恢复，7.5s/9.5s/11.5s 正常打板。
+      </div>
+    </div>
+
+    <script>
+      (() => {
+        const INTERVAL_SEC = 2.0;
+        const BEEP_FREQ_HZ = 1000;
+        const BEEP_DURATION_SEC = 0.05;
+        const STANDARD_12S_DURATION = 12.0;
+        const STANDARD_12S_TICKS = [0.5, 2.5, 7.5, 9.5, 11.5];
+
+        const flashBox = document.getElementById('flash-box');
+        const flashLabel = document.getElementById('flash-label');
+        const btnMode12s = document.getElementById('btn-mode-12s');
+        const btnModeLoop = document.getElementById('btn-mode-loop');
+        const btnStart = document.getElementById('btn-start');
+        const btnReset = document.getElementById('btn-reset');
+        const metricMode = document.getElementById('metric-mode');
+        const metricElapsed = document.getElementById('metric-elapsed');
+        const metricCount = document.getElementById('metric-count');
+        const metricLast = document.getElementById('metric-last');
+        const guideBanner = document.getElementById('guide-banner');
+
+        let mode = '12s'; // '12s' | 'loop'
+        let running = false;
+        let audioCtx = null;
+        let startPerfMs = 0;
+        let rafId = 0;
+        let flashCount = 0;
+        let nextTickIndex = 0;
+        let nextLoopTimeSec = 0.5;
+        let flashActiveFrames = 0;
+
+        function ensureAudioContext() {
+          if (!audioCtx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            audioCtx = new AudioCtx({ sampleRate: 48000 });
+          }
+          if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+          }
+        }
+
+        function triggerClapboard(elapsedSec) {
+          ensureAudioContext();
+          const now = audioCtx.currentTime;
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(BEEP_FREQ_HZ, now);
+          gain.gain.setValueAtTime(0.7, now);
+          gain.gain.setValueAtTime(0.0, now + BEEP_DURATION_SEC);
+          osc.connect(gain);
+          gain.connect(audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + BEEP_DURATION_SEC + 0.005);
+
+          flashBox.classList.add('flash-on');
+          flashActiveFrames = 1;
+          flashCount += 1;
+          metricCount.textContent = String(flashCount);
+          metricLast.textContent = elapsedSec.toFixed(3) + ' s';
+          flashLabel.textContent = 'FLASH #' + flashCount;
+        }
+
+        function updateGuideBanner(elapsedSec) {
+          guideBanner.className = 'guide-banner';
+          if (mode === 'loop') {
+            guideBanner.textContent =
+              '连续循环模式：每 2.0s 触发 1 帧纯白闪光与 50ms 1000Hz 正弦脉冲。';
+            return;
+          }
+          if (elapsedSec < 4.0) {
+            guideBanner.textContent =
+              '阶段 1/4（0~4s）：正常打板阶段（0.5s、2.5s 触发闪光与 1000Hz 脉冲）。';
+          } else if (elapsedSec < 7.0) {
+            guideBanner.classList.add('silence');
+            guideBanner.textContent =
+              '阶段 2/4（4~7s）：完全静音窗口（停止脉冲输出，用于校验 WASAPI 静音保活与补零同步）。';
+          } else if (elapsedSec < 8.5) {
+            guideBanner.classList.add('pause-hint');
+            guideBanner.textContent =
+              '阶段 3/4（7~8.5s）：7.5s 打板后请在第 8s 执行「暂停录制 2 秒再恢复」。';
+          } else if (elapsedSec < STANDARD_12S_DURATION) {
+            guideBanner.textContent =
+              '阶段 4/4（8.5~12s）：恢复录制后继续打板（9.5s、11.5s），完成后停止并波纹删除导出。';
+          } else {
+            guideBanner.classList.add('done');
+            guideBanner.textContent =
+              '12s 标准质检打板已完成！请停止录制，进入编辑器执行一次波纹删除并导出 MP4，再用 verify-media-p6-t2.mjs --clapboard <mp4> 复核。';
+          }
+        }
+
+        function tick(nowMs) {
+          if (!running) {
+            return;
+          }
+
+          if (flashActiveFrames > 0) {
+            flashActiveFrames -= 1;
+          } else if (flashBox.classList.contains('flash-on')) {
+            flashBox.classList.remove('flash-on');
+            flashLabel.textContent = 'CLAPBOARD';
+          }
+
+          const elapsedSec = (nowMs - startPerfMs) / 1000;
+          metricElapsed.textContent = elapsedSec.toFixed(3) + ' s';
+          updateGuideBanner(elapsedSec);
+
+          if (mode === '12s') {
+            if (
+              nextTickIndex < STANDARD_12S_TICKS.length &&
+              elapsedSec >= STANDARD_12S_TICKS[nextTickIndex]
+            ) {
+              triggerClapboard(elapsedSec);
+              nextTickIndex += 1;
+            }
+            if (elapsedSec >= STANDARD_12S_DURATION) {
+              if (flashActiveFrames === 0) {
+                flashBox.classList.remove('flash-on');
+                stopRun();
+                updateGuideBanner(STANDARD_12S_DURATION);
+                return;
+              }
+            }
+          } else {
+            if (elapsedSec >= nextLoopTimeSec) {
+              triggerClapboard(elapsedSec);
+              nextLoopTimeSec += INTERVAL_SEC;
+            }
+          }
+
+          rafId = requestAnimationFrame(tick);
+        }
+
+        function startRun() {
+          ensureAudioContext();
+          running = true;
+          startPerfMs = performance.now();
+          flashCount = 0;
+          nextTickIndex = 0;
+          nextLoopTimeSec = 0.5;
+          flashActiveFrames = 0;
+          flashBox.classList.remove('flash-on');
+          flashLabel.textContent = 'CLAPBOARD';
+          metricCount.textContent = '0';
+          metricLast.textContent = '--';
+          btnStart.textContent = '停止打板 (Space)';
+          rafId = requestAnimationFrame(tick);
+        }
+
+        function stopRun() {
+          running = false;
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          flashBox.classList.remove('flash-on');
+          flashLabel.textContent = 'CLAPBOARD';
+          btnStart.textContent = '开始打板 (Space)';
+        }
+
+        function resetAll() {
+          stopRun();
+          flashCount = 0;
+          nextTickIndex = 0;
+          nextLoopTimeSec = 0.5;
+          metricElapsed.textContent = '0.000 s';
+          metricCount.textContent = '0';
+          metricLast.textContent = '--';
+          guideBanner.className = 'guide-banner';
+          guideBanner.textContent =
+            mode === '12s'
+              ? '就绪：点击「开始打板」后，0~4s 正常打板（0.5s、2.5s），4~7s 静音窗口，第 8s 提示执行暂停 2s 后恢复，7.5s/9.5s/11.5s 正常打板。'
+              : '就绪：连续循环模式将每 2.0s 触发 1 帧纯白闪光与 50ms 1000Hz 正弦脉冲。';
+        }
+
+        function setMode(nextMode) {
+          mode = nextMode;
+          btnMode12s.classList.toggle('active-mode', mode === '12s');
+          btnModeLoop.classList.toggle('active-mode', mode === 'loop');
+          metricMode.textContent = mode === '12s' ? '12s 标准质检' : '连续循环';
+          resetAll();
+        }
+
+        btnMode12s.addEventListener('click', () => setMode('12s'));
+        btnModeLoop.addEventListener('click', () => setMode('loop'));
+        btnStart.addEventListener('click', () => (running ? stopRun() : startRun()));
+        btnReset.addEventListener('click', resetAll);
+
+        window.addEventListener('keydown', (e) => {
+          if (e.code === 'Space') {
+            e.preventDefault();
+            running ? stopRun() : startRun();
+          } else if (e.key === 'r' || e.key === 'R') {
+            e.preventDefault();
+            resetAll();
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

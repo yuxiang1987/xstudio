@@ -390,6 +390,12 @@ mod tests {
         let (qhd_crop, _) = compute_region_crop(mon_qhd, 1.5, 0.0, 0.0, 1707.0, 960.0).unwrap();
         assert_eq!((qhd_crop.width, qhd_crop.height), (2560, 1440));
 
+        // PRD AC-1.1 奇数自定义区域 1281x719 物理像素自动对齐为偶数 1280x718
+        let (ac11_crop, _) = compute_region_crop(mon_qhd, 1.0, 100.0, 100.0, 1281.0, 719.0).unwrap();
+        assert_eq!((ac11_crop.width, ac11_crop.height), (1280, 718));
+        assert_eq!(ac11_crop.width % 2, 0);
+        assert_eq!(ac11_crop.height % 2, 0);
+
         // 超出边界拒绝
         assert_eq!(
             compute_region_crop(mon_qhd, 1.5, 0.0, 0.0, 1708.0, 960.0)

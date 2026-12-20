@@ -814,6 +814,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
+  container-type: size;
 }
 
 .editor-canvas-frame {
@@ -827,8 +829,10 @@
 
 .editor-canvas {
   display: block;
-  max-width: 100%;
-  max-height: 100%;
+  width: auto;
+  height: auto;
+  max-width: 100cqw;
+  max-height: 100cqh;
   border-radius: var(--radius-card);
   border: 1px solid var(--island-outline);
   box-shadow: var(--shadow-soft);

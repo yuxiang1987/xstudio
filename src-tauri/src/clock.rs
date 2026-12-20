@@ -364,4 +364,78 @@ mod tests {
         clock.reset_to_idle();
         assert_eq!(clock.resume_epoch(), 0);
     }
+
+    #[test]
+    fn multiple_pause_resume_cycles_keep_effective_pts_error_under_1ms() {
+        const ONE_MS_NS: u64 = 1_000_000;
+
+        let clock = RecordingClock::new();
+        let t0 = Instant::now();
+        clock.begin_recording().unwrap();
+        assert_eq!(clock.sample_pts_ns(t0), None);
+        assert!(clock.anchor_first_frame(t0));
+
+        // 连续 4 次不同长度的录制段与暂停段（纯确定性时间推进，零 sleep）
+        let cycles: &[(u64, u64)] = &[
+            (250, 400),  // 录 250ms，暂停 400ms
+            (730, 1250), // 录 730ms，暂停 1250ms
+            (180, 620),  // 录 180ms，暂停 620ms
+            (540, 910),  // 录 540ms，暂停 910ms
+        ];
+
+        let mut wall_ms: u64 = 0;
+        let mut expected_effective_ms: u64 = 0;
+
+        for (idx, &(active_ms, paused_ms)) in cycles.iter().enumerate() {
+            wall_ms += active_ms;
+            expected_effective_ms += active_ms;
+
+            let before_pause = t0 + Duration::from_millis(wall_ms);
+            let pts_before = clock.sample_pts_ns(before_pause).unwrap();
+            let expected_ns = expected_effective_ms * ONE_MS_NS;
+            assert!(
+                pts_before.abs_diff(expected_ns) < ONE_MS_NS,
+                "cycle {idx} before pause: pts={pts_before}, expected={expected_ns}"
+            );
+            assert_eq!(pts_before, expected_ns);
+
+            clock.pause_at(before_pause).unwrap();
+            assert_eq!(clock.phase(), RecorderPhase::Paused);
+            assert_eq!(
+                clock.sample_pts_ns(before_pause + Duration::from_millis(paused_ms / 2)),
+                None
+            );
+
+            wall_ms += paused_ms;
+            let resume_instant = t0 + Duration::from_millis(wall_ms);
+            clock.resume_at(resume_instant).unwrap();
+            assert_eq!(clock.phase(), RecorderPhase::Recording);
+            assert_eq!(clock.resume_epoch(), (idx + 1) as u64);
+
+            // 恢复瞬间 effective_pts 应与暂停前保持连续且误差 < 1ms
+            let pts_at_resume = clock.sample_pts_ns(resume_instant).unwrap();
+            assert!(
+                pts_at_resume.abs_diff(expected_ns) < ONE_MS_NS,
+                "cycle {idx} at resume: pts={pts_at_resume}, expected={expected_ns}"
+            );
+            assert_eq!(pts_at_resume, expected_ns);
+        }
+
+        // 最后再录制 300ms 后采样与停止，校验累计 effective_pts 与 final_duration_ns
+        wall_ms += 300;
+        expected_effective_ms += 300;
+        let final_instant = t0 + Duration::from_millis(wall_ms);
+        let expected_final_ns = expected_effective_ms * ONE_MS_NS;
+
+        let final_pts = clock.sample_pts_ns(final_instant).unwrap();
+        assert!(final_pts.abs_diff(expected_final_ns) < ONE_MS_NS);
+        assert_eq!(final_pts, expected_final_ns);
+
+        let final_pts_sec = clock.sample_pts_sec(final_instant).unwrap();
+        assert!((final_pts_sec - (expected_effective_ms as f64 / 1000.0)).abs() < 1e-3);
+
+        let stopped_ns = clock.stop_at(final_instant).unwrap();
+        assert!(stopped_ns.abs_diff(expected_final_ns) < ONE_MS_NS);
+        assert_eq!(stopped_ns, expected_final_ns);
+    }
 }

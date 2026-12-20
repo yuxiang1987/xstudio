@@ -477,6 +477,26 @@ describe('pointerTrack', () => {
 
     // Legacy evaluate(sourceTime, config) stays backward compatible without clip isolation.
     expect(engine.evaluate(2.05, cfg).clickPhase).toBeCloseTo(0.15 / CLICK_RIPPLE_DURATION, 6);
+
+    // Click occurring inside a ripple-deleted source interval [2.0, 5.0] must never leak into c2.
+    const deletedClickEngine = new PointerTrackEngine(
+      makeTrack([
+        { time: 0.0, location: { x: 0.2, y: 0.2 }, inBounds: true, kind: 'move' },
+        { time: 2.0, location: { x: 0.2, y: 0.2 }, inBounds: true, kind: 'move' },
+        // Click 0.10s before c2.sourceStart = 5.0 inside the deleted range [2.0, 5.0].
+        { time: 4.9, location: { x: 0.6, y: 0.6 }, inBounds: true, kind: 'leftClick' },
+        { time: 4.95, location: { x: 0.6, y: 0.6 }, inBounds: true, kind: 'leftUp' },
+        { time: 5.0, location: { x: 0.8, y: 0.8 }, inBounds: true, kind: 'move' },
+        { time: 7.0, location: { x: 0.8, y: 0.8 }, inBounds: true, kind: 'move' },
+      ]),
+    );
+    const deletedMap = new TimelineMap([
+      { id: 'c1', label: 'Clip 1', sourceStart: 0.0, sourceEnd: 2.0 },
+      { id: 'c2', label: 'Clip 2', sourceStart: 5.0, sourceEnd: 7.0 },
+    ]);
+    expect(deletedClickEngine.evaluateAtOutput(2.0, deletedMap, cfg).clickPhase).toBeNull();
+    expect(deletedClickEngine.evaluateAtOutput(2.15, deletedMap, cfg).clickPhase).toBeNull();
+    expect(deletedClickEngine.evaluate(5.0, cfg).clickPhase).toBeCloseTo(0.1 / CLICK_RIPPLE_DURATION, 6);
   });
 
   test('isolates pressScale and isPressed across cuts including unclosed press, rebound, and orphan up', () => {

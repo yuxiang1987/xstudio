@@ -404,10 +404,16 @@ export function RegionSelectorWindow() {
     };
   }, [draw, emitSelectionNow, getMinLogical]);
 
-  // Listen for Esc to cancel selection while unlocked
+  // Listen for Esc to cancel selection while unlocked or cancel active countdown
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && phaseRef.current === 'idle') {
+      if (e.key !== 'Escape') return;
+      if (phaseRef.current === 'countdown') {
+        e.preventDefault();
+        void ipcClient.cancelCountdown().catch(() => {});
+        return;
+      }
+      if (phaseRef.current === 'idle') {
         void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
         void emitTo('recorder-island', 'region-selector://cancelled', {}).catch(() => {});
       }

@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -94,15 +95,49 @@ fn assign_child_to_global_job(child: &Child) -> Result<(), String> {
 /// 按 `docs/TDD.md:964` 优先级解析媒体工具路径：
 /// 1. 当前可执行文件同目录下的 `{name}-x86_64-pc-windows-msvc.exe`
 /// 2. 当前可执行文件同目录下的 `{name}.exe`
-/// 3. 开发期回退查找系统 `PATH` 中的 `{name}.exe`
+/// 3. 仅在开发构建（`#[cfg(debug_assertions)]`）下回退查找系统 `PATH` 中的 `{name}.exe`；
+///    生产构建（`#[cfg(not(debug_assertions))]`）严格禁止回退系统 `PATH`。
 pub fn resolve_media_binary(name: &str) -> Result<PathBuf, AppError> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe_path| exe_path.parent().map(Path::to_path_buf));
+
+    #[cfg(debug_assertions)]
+    let (path_var, allow_path_fallback) = (std::env::var_os("PATH"), true);
+
+    #[cfg(not(debug_assertions))]
+    let (path_var, allow_path_fallback): (Option<std::ffi::OsString>, bool) = (None, false);
+
+    resolve_media_binary_with_policy(
+        name,
+        exe_dir.as_deref(),
+        path_var.as_deref(),
+        allow_path_fallback,
+    )
+}
+
+fn resolve_media_binary_with_policy(
+    name: &str,
+    exe_dir: Option<&Path>,
+    path_var: Option<&OsStr>,
+    allow_path_fallback: bool,
+) -> Result<PathBuf, AppError> {
     let sidecar_name = format!("{name}-x86_64-pc-windows-msvc.exe");
     let plain_name = format!("{name}.exe");
 
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            for candidate_name in [&sidecar_name, &plain_name] {
-                let candidate = exe_dir.join(candidate_name);
+    if let Some(dir) = exe_dir {
+        for candidate_name in [&sidecar_name, &plain_name] {
+            let candidate = dir.join(candidate_name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    if allow_path_fallback {
+        if let Some(raw_path) = path_var {
+            for dir in std::env::split_paths(raw_path) {
+                let candidate = dir.join(&plain_name);
                 if candidate.is_file() {
                     return Ok(candidate);
                 }
@@ -110,22 +145,23 @@ pub fn resolve_media_binary(name: &str) -> Result<PathBuf, AppError> {
         }
     }
 
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(&plain_name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
+    if allow_path_fallback {
+        Err(AppError {
+            code: AppErrorCode::FfmpegNotFound,
+            message: format!("未找到内置或系统 {plain_name} 编码组件，请重新安装应用或配置 PATH"),
+            detail: Some(format!(
+                "已检查程序同目录的 {sidecar_name}、{plain_name} 及系统 PATH 中的 {plain_name}"
+            )),
+        })
+    } else {
+        Err(AppError {
+            code: AppErrorCode::FfmpegNotFound,
+            message: format!("未找到应用内置的 {plain_name} 编码组件，请重新安装 XStudio"),
+            detail: Some(format!(
+                "生产模式已禁用系统 PATH 回退，仅检查程序同目录的 {sidecar_name} 与 {plain_name}"
+            )),
+        })
     }
-
-    Err(AppError {
-        code: AppErrorCode::FfmpegNotFound,
-        message: format!("未找到内置或系统 {plain_name} 编码组件，请重新安装应用或配置 PATH"),
-        detail: Some(format!(
-            "已检查程序同目录的 {sidecar_name}、{plain_name} 及系统 PATH 中的 {plain_name}"
-        )),
-    })
 }
 
 /// 统一启动 `ffmpeg` / `ffprobe` 子进程：附加 `CREATE_NO_WINDOW` 标志并挂载至全局 Job Object。
@@ -174,6 +210,88 @@ mod tests {
         let err = resolve_media_binary("__xstudio_nonexistent_media_bin__")
             .expect_err("expected missing binary error");
         assert_eq!(err.code, AppErrorCode::FfmpegNotFound);
+    }
+
+    #[test]
+    fn resolve_prefers_triple_sidecar_over_plain_name_and_path() {
+        let root = std::env::temp_dir().join(format!(
+            "xstudio_sidecar_prio_{}",
+            std::process::id()
+        ));
+        let exe_dir = root.join("exe");
+        let path_dir = root.join("path");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&exe_dir).expect("create exe_dir");
+        std::fs::create_dir_all(&path_dir).expect("create path_dir");
+
+        let sidecar = exe_dir.join("ffmpeg-x86_64-pc-windows-msvc.exe");
+        let plain = exe_dir.join("ffmpeg.exe");
+        let path_bin = path_dir.join("ffmpeg.exe");
+        std::fs::write(&sidecar, b"sidecar").expect("write sidecar");
+        std::fs::write(&plain, b"plain").expect("write plain");
+        std::fs::write(&path_bin, b"path").expect("write path bin");
+
+        let resolved = resolve_media_binary_with_policy(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(path_dir.as_os_str()),
+            true,
+        )
+        .expect("should resolve triple sidecar first");
+        assert_eq!(resolved, sidecar);
+
+        std::fs::remove_file(&sidecar).expect("remove sidecar");
+        let resolved_plain = resolve_media_binary_with_policy(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(path_dir.as_os_str()),
+            false,
+        )
+        .expect("should fallback to plain exe in exe_dir");
+        assert_eq!(resolved_plain, plain);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_production_policy_forbids_path_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "xstudio_sidecar_prod_{}",
+            std::process::id()
+        ));
+        let exe_dir = root.join("exe");
+        let path_dir = root.join("path");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&exe_dir).expect("create exe_dir");
+        std::fs::create_dir_all(&path_dir).expect("create path_dir");
+
+        let path_bin = path_dir.join("ffmpeg.exe");
+        std::fs::write(&path_bin, b"path").expect("write path bin");
+
+        let prod_err = resolve_media_binary_with_policy(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(path_dir.as_os_str()),
+            false,
+        )
+        .expect_err("production policy must forbid PATH fallback");
+        assert_eq!(prod_err.code, AppErrorCode::FfmpegNotFound);
+        assert!(prod_err
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("已禁用系统 PATH 回退"));
+
+        let dev_ok = resolve_media_binary_with_policy(
+            "ffmpeg",
+            Some(&exe_dir),
+            Some(path_dir.as_os_str()),
+            true,
+        )
+        .expect("debug policy should allow PATH fallback when exe_dir has no sidecar");
+        assert_eq!(dev_ok, path_bin);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

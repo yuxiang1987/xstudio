@@ -81,7 +81,7 @@ type ProgressEmitter = Arc<dyn Fn(ExportProgressPayload) + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ExportProgressPayload {
+pub(crate) struct ExportProgressPayload {
     export_id: String,
     encoded_frames: u64,
     total_frames: u64,
@@ -481,7 +481,7 @@ pub fn build_audio_filter_plan(
                 build_concat_chain(base_input_index + 1, "mic", &valid_clips, "mic_cat");
             let mix_chain = if audio_mix.ducking_enabled {
                 format!(
-                    "[mic_cat]asplit=2[mic_sc][mic_pre];[mic_pre]volume={mic_gain}[mic_main];[sys_cat]volume={sys_gain}[sys_vol];[sys_vol][mic_sc]sidechaincompress=threshold=0.0178:ratio=4:attack=60:release=350:level_sc=1[sys_ducked];[sys_ducked][mic_main]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:attack=5:release=50[aout]"
+                    "[mic_cat]asplit=2[mic_sc][mic_pre];[mic_pre]volume={mic_gain}[mic_main];[sys_cat]volume={sys_gain}[sys_vol];[sys_vol][mic_sc]sidechaincompress=threshold=0.0178:ratio=4:attack=60:release=350:level_sc=1:mix=0.88[sys_ducked];[sys_ducked][mic_main]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:attack=5:release=50[aout]"
                 )
             } else {
                 format!(
@@ -557,7 +557,20 @@ pub fn build_export_ffmpeg_args(
     }
     args.extend(["-c:v".to_string(), encoder.to_string()]);
     args.extend(encoder_export_args(encoder).iter().map(|s| (*s).to_string()));
-    args.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
+    args.extend([
+        "-vf".to_string(),
+        "scale=out_color_matrix=bt709:out_range=tv".to_string(),
+        "-pix_fmt".to_string(),
+        "yuv420p".to_string(),
+        "-colorspace".to_string(),
+        "bt709".to_string(),
+        "-color_primaries".to_string(),
+        "bt709".to_string(),
+        "-color_trc".to_string(),
+        "bt709".to_string(),
+        "-color_range".to_string(),
+        "tv".to_string(),
+    ]);
     if audio_plan.is_some() {
         args.extend([
             "-c:a".to_string(),
@@ -2047,7 +2060,7 @@ impl ExportManager {
         self.start_session_with_emitter(probe_cache, request, emitter)
     }
 
-    fn start_session_with_emitter(
+    pub(crate) fn start_session_with_emitter(
         &self,
         probe_cache: &EncoderProbeCache,
         request: StartExportRequest,
@@ -2789,7 +2802,7 @@ mod tests {
         let split_pos = fg.find("[mic_cat]asplit=2[mic_sc][mic_pre]").unwrap();
         let vol_pos = fg.find("[mic_pre]volume=1.5000[mic_main]").unwrap();
         assert!(split_pos < vol_pos, "mic_sc 必须在 volume 之前分流");
-        assert!(fg.contains("sidechaincompress=threshold=0.0178:ratio=4:attack=60:release=350:level_sc=1[sys_ducked]"));
+        assert!(fg.contains("sidechaincompress=threshold=0.0178:ratio=4:attack=60:release=350:level_sc=1:mix=0.88[sys_ducked]"));
         assert!(fg.contains("amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.891:attack=5:release=50[aout]"));
 
         // 组合 A：双轨 + Ducking 关闭

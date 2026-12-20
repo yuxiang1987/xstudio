@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "qa:media": "node scripts/qa/verify-media-p6-t2.mjs",
+    "qa:dpi": "node scripts/qa/verify-dpi-stealth-p6-t3.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

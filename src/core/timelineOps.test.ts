@@ -1,5 +1,6 @@
 // @ts-expect-error -- @types/bun is not installed in package.json.
 import { describe, expect, test } from 'bun:test';
+import { HistoryStack } from './historyStack';
 import {
   addManualZoomClip,
   computeZoomAnchorScrollLeft,
@@ -278,5 +279,38 @@ describe('resizeZoomClip', () => {
     // Unchanged or missing returns null
     expect(resizeZoomClip(project, 'z2', 'start', 3.0)).toBeNull();
     expect(resizeZoomClip(project, 'missing', 'end', 4.0)).toBeNull();
+  });
+
+  test('explicit transaction coalesces 50 consecutive timeline updates into 1 history entry', () => {
+    const initialProject = makeProject({
+      zooms: [{ ...baseZoom, id: 'z1', startTime: 1.0, endTime: 3.0 }],
+    });
+    const history = new HistoryStack<ProjectSchema>();
+
+    history.beginTransaction(initialProject);
+    expect(history.hasPendingTransaction).toBe(true);
+    expect(history.pastLength).toBe(0);
+
+    let current = initialProject;
+    for (let i = 1; i <= 50; i += 1) {
+      const nextEnd = Number((3.0 + i * 0.05).toFixed(4));
+      const updated = resizeZoomClip(current, 'z1', 'end', nextEnd);
+      expect(updated).not.toBeNull();
+      current = updated!;
+    }
+
+    expect(current.zooms[0].endTime).toBeCloseTo(5.5, 6);
+    expect(history.pastLength).toBe(0);
+
+    const committed = history.commitTransaction(current);
+    expect(committed).toBe(true);
+    expect(history.hasPendingTransaction).toBe(false);
+    expect(history.pastLength).toBe(1);
+
+    // Single undo restores the exact baseline before the 50 continuous updates.
+    const restored = history.undo(current);
+    expect(restored).toEqual(initialProject);
+    expect(history.pastLength).toBe(0);
+    expect(history.futureLength).toBe(1);
   });
 });

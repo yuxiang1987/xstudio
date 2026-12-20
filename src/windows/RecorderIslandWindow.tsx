@@ -419,11 +419,24 @@ export function RecorderIslandWindow() {
     void emit('recorder://done-card-changed', { visible }).catch(() => {});
   }, [phase, summary]);
 
-  // Allow Esc while recorder-island holds focus in idle mode to cancel region or preview overlays.
+  // Allow Esc while recorder-island holds focus in idle or countdown mode.
   useEffect(() => {
-    if (phase !== 'idle') return;
+    if (phase !== 'idle' && phase !== 'countdown') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (phase === 'countdown') {
+        e.preventDefault();
+        setErrorText(null);
+        void ipcClient
+          .cancelCountdown()
+          .then(() => {
+            setPhase('idle');
+          })
+          .catch((err) => {
+            setErrorText(getErrorMessage(err));
+          });
+        return;
+      }
       clearDisplayPreviewTimer();
       setWindowMenuOpen(false);
       setHoveredWindowHwnd(null);

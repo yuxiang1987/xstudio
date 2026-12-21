@@ -237,6 +237,10 @@ export function ExportModal({
         totalFrames,
         clips: project.clips,
         audioMix: project.audioMix,
+        appearance: project.appearance,
+        cursor: project.cursor,
+        zooms: project.zooms,
+        useNativeGpu: !isAudioOnly,
       });
 
       if (cancelledRef.current) {
@@ -248,7 +252,7 @@ export function ExportModal({
       initialEncoderRef.current = session.selectedEncoder;
       setEncoderName(session.selectedEncoder);
 
-      if (!isAudioOnly) {
+      if (!isAudioOnly && session.frameStreamPort > 0) {
         setStatusText('正在后台流式解码并渲染帧流...');
 
         await new Promise<void>((resolve, reject) => {
@@ -298,7 +302,13 @@ export function ExportModal({
         }
       }
 
-      setStatusText(isAudioOnly ? '正在封装 M4A 音频...' : '正在封装成片...');
+      setStatusText(
+        isAudioOnly
+          ? '正在封装 M4A 音频...'
+          : session.frameStreamPort === 0
+            ? '正在 GPU 加速合成并导出...'
+            : '正在封装成片...',
+      );
       const finished = await ipcClient.finishExportSession({ exportId: session.exportId });
       if (cancelledRef.current) {
         return;

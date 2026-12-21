@@ -294,6 +294,10 @@ export interface StartExportRequest {
   totalFrames: number;
   clips: TimelineClip[];
   audioMix: AudioMixConfig;
+  appearance?: AppearanceConfig;
+  cursor?: CursorConfig;
+  zooms?: ZoomClip[];
+  useNativeGpu?: boolean;
 }
 
 export interface StartExportResponse {

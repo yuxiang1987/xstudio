@@ -6,7 +6,9 @@ use crate::commands::project_cmd::SavedFileResponse;
 use crate::input::hotkeys::HotkeyRegistryState;
 use crate::media::export_pipeline::ExportManager;
 use crate::media::hw_probe::EncoderProbeCache;
-use crate::project::schema::{AudioMixConfig, ExportFormat, TimelineClip};
+use crate::project::schema::{
+    AppearanceConfig, AudioMixConfig, CursorConfig, ExportFormat, TimelineClip, ZoomClip,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +31,14 @@ pub struct StartExportRequest {
     pub total_frames: u64,
     pub clips: Vec<TimelineClip>,
     pub audio_mix: AudioMixConfig,
+    #[serde(default)]
+    pub appearance: Option<AppearanceConfig>,
+    #[serde(default)]
+    pub cursor: Option<CursorConfig>,
+    #[serde(default)]
+    pub zooms: Option<Vec<ZoomClip>>,
+    #[serde(default)]
+    pub use_native_gpu: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

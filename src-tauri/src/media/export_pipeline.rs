@@ -19,8 +19,12 @@ use crate::commands::error::{AppError, AppErrorCode};
 use crate::commands::export_cmd::{StartExportRequest, StartExportResponse};
 use crate::commands::project_cmd::SavedFileResponse;
 use crate::media::ffmpeg_cmd::{resolve_media_binary, spawn_media_command};
+use crate::media::gpu_compositor::{GpuExportCompositor, READBACK_SLOTS};
 use crate::media::hw_probe::{encoder_export_args, EncoderProbeCache};
-use crate::project::schema::{AudioMixConfig, ExportFormat, ProjectSchema, TimelineClip};
+use crate::media::scene_eval::{evaluate_frame_scene, PointerTrackEngine, TimelineMap};
+use crate::project::schema::{
+    AudioMixConfig, ExportFormat, PointerTrackFile, ProjectSchema, TimelineClip,
+};
 use crate::project::storage::resolve_project_dir;
 
 const EVENT_EXPORT_PROGRESS: &str = "export://progress";
@@ -101,8 +105,10 @@ struct ExportSourceMedia {
     video_path: PathBuf,
     system_audio_path: Option<PathBuf>,
     mic_audio_path: Option<PathBuf>,
+    pointer_path: Option<PathBuf>,
     decode_width: u32,
     decode_height: u32,
+    project: ProjectSchema,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -427,6 +433,50 @@ fn build_decode_ffmpeg_args(
     args
 }
 
+/// 构造原生 GPU 管线使用的 NV12 解码 FFmpeg 参数。
+/// 直接输出 `-pix_fmt nv12` 将解码管道带宽降低 62.5%，并在源尺寸等于解码尺寸时跳过 `scale` 滤镜。
+fn build_decode_nv12_ffmpeg_args(
+    video_path: &Path,
+    segment: &DecodeSegment,
+    fps: u32,
+    src_width: u32,
+    src_height: u32,
+    decode_width: u32,
+    decode_height: u32,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+    ];
+    if segment.source_start > 1e-6 {
+        args.push("-ss".to_string());
+        args.push(format!("{:.6}", segment.source_start));
+    }
+    let vf = if src_width == decode_width && src_height == decode_height {
+        format!("fps={}", fps.max(1))
+    } else {
+        format!(
+            "fps={},scale={decode_width}:{decode_height}:flags=bilinear",
+            fps.max(1)
+        )
+    };
+    args.extend([
+        "-i".to_string(),
+        video_path.to_string_lossy().into_owned(),
+        "-vf".to_string(),
+        vf,
+        "-frames:v".to_string(),
+        segment.frame_count.to_string(),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "-pix_fmt".to_string(),
+        "nv12".to_string(),
+        "pipe:1".to_string(),
+    ]);
+    args
+}
+
 fn format_gain(volume_percent: f64) -> String {
     let clamped = (volume_percent / 100.0).clamp(0.0, 1.5);
     format!("{clamped:.4}")
@@ -557,11 +607,93 @@ pub fn build_export_ffmpeg_args(
     }
     args.extend(["-c:v".to_string(), encoder.to_string()]);
     args.extend(encoder_export_args(encoder).iter().map(|s| (*s).to_string()));
+    let out_pix_fmt = if matches!(encoder, "h264_mf" | "hevc_mf") {
+        "nv12"
+    } else {
+        "yuv420p"
+    };
     args.extend([
         "-vf".to_string(),
         "scale=out_color_matrix=bt709:out_range=tv".to_string(),
         "-pix_fmt".to_string(),
-        "yuv420p".to_string(),
+        out_pix_fmt.to_string(),
+        "-colorspace".to_string(),
+        "bt709".to_string(),
+        "-color_primaries".to_string(),
+        "bt709".to_string(),
+        "-color_trc".to_string(),
+        "bt709".to_string(),
+        "-color_range".to_string(),
+        "tv".to_string(),
+    ]);
+    if audio_plan.is_some() {
+        args.extend([
+            "-c:a".to_string(),
+            "aac".to_string(),
+            "-b:a".to_string(),
+            "192k".to_string(),
+            "-ar".to_string(),
+            "48000".to_string(),
+        ]);
+    }
+    args.extend([
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        "-y".to_string(),
+        temp_output_path.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+/// 构造原生 GPU 导出管线使用的 NV12 直通编码 FFmpeg 参数。
+/// GPU Compute Shader 已直接输出 BT.709 TV range NV12，省去 CPU swscale 色彩空间转换。
+pub fn build_export_nv12_ffmpeg_args(
+    width: u32,
+    height: u32,
+    fps: u32,
+    encoder: &str,
+    audio_plan: Option<&AudioFilterPlan>,
+    temp_output_path: &Path,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-f".to_string(),
+        "rawvideo".to_string(),
+        "-pix_fmt".to_string(),
+        "nv12".to_string(),
+        "-s".to_string(),
+        format!("{width}x{height}"),
+        "-r".to_string(),
+        fps.max(1).to_string(),
+        "-i".to_string(),
+        "pipe:0".to_string(),
+    ];
+    if let Some(plan) = audio_plan {
+        for input in &plan.inputs {
+            args.push("-i".to_string());
+            args.push(input.to_string_lossy().into_owned());
+        }
+        args.push("-filter_complex".to_string());
+        args.push(plan.filter_complex.clone());
+        args.extend([
+            "-map".to_string(),
+            "0:v:0".to_string(),
+            "-map".to_string(),
+            plan.output_label.to_string(),
+        ]);
+    }
+    args.extend(["-c:v".to_string(), encoder.to_string()]);
+    args.extend(encoder_export_args(encoder).iter().map(|s| (*s).to_string()));
+    let out_pix_fmt = if matches!(encoder, "libx264" | "libx265") {
+        "yuv420p"
+    } else {
+        "nv12"
+    };
+    args.extend([
+        "-pix_fmt".to_string(),
+        out_pix_fmt.to_string(),
         "-colorspace".to_string(),
         "bt709".to_string(),
         "-color_primaries".to_string(),
@@ -798,6 +930,16 @@ fn resolve_export_source_media(
         project.source_media.has_mic_audio,
         project.source_media.mic_audio_file.as_deref(),
     )?;
+    let pointer_path = if !project.source_media.pointer_file.trim().is_empty() {
+        let p = safe_join_normal(&project_dir, &project.source_media.pointer_file)?;
+        if p.is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let (decode_width, decode_height) = compute_decode_dimensions(
         project.source_media.width,
         project.source_media.height,
@@ -808,8 +950,10 @@ fn resolve_export_source_media(
         video_path,
         system_audio_path,
         mic_audio_path,
+        pointer_path,
         decode_width,
         decode_height,
+        project,
     })
 }
 
@@ -1687,6 +1831,7 @@ fn wait_child_cancellable(
 struct ActiveExportSession {
     port: u16,
     is_audio_only: bool,
+    is_native_gpu: bool,
     output_path: PathBuf,
     temp_path: PathBuf,
     cancel_flag: Arc<AtomicBool>,
@@ -1696,6 +1841,7 @@ struct ActiveExportSession {
     encoder_child: Arc<Mutex<Option<Child>>>,
     decoder_child: Arc<Mutex<Option<Child>>>,
     conn_handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    native_threads: Vec<JoinHandle<()>>,
     accept_thread: Option<JoinHandle<()>>,
     writer_thread: Option<JoinHandle<Result<u64, String>>>,
     stderr_thread: Option<JoinHandle<String>>,
@@ -1812,18 +1958,13 @@ struct FfmpegExportSink {
 }
 
 impl FfmpegExportSink {
-    fn spawn(
+    fn spawn_with_args(
         ffmpeg_bin: &Path,
-        width: u32,
-        height: u32,
-        fps: u32,
+        args: &[String],
         encoder: &str,
-        audio_plan: Option<&AudioFilterPlan>,
         temp_path: &Path,
         child_slot: Arc<Mutex<Option<Child>>>,
     ) -> Result<Self, String> {
-        let args =
-            build_export_ffmpeg_args(width, height, fps, encoder, audio_plan, temp_path);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut child = spawn_media_command(
             ffmpeg_bin,
@@ -1848,6 +1989,36 @@ impl FfmpegExportSink {
             child_slot,
             temp_path: temp_path.to_path_buf(),
         })
+    }
+
+    fn spawn(
+        ffmpeg_bin: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        encoder: &str,
+        audio_plan: Option<&AudioFilterPlan>,
+        temp_path: &Path,
+        child_slot: Arc<Mutex<Option<Child>>>,
+    ) -> Result<Self, String> {
+        let args =
+            build_export_ffmpeg_args(width, height, fps, encoder, audio_plan, temp_path);
+        Self::spawn_with_args(ffmpeg_bin, &args, encoder, temp_path, child_slot)
+    }
+
+    fn spawn_nv12(
+        ffmpeg_bin: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        encoder: &str,
+        audio_plan: Option<&AudioFilterPlan>,
+        temp_path: &Path,
+        child_slot: Arc<Mutex<Option<Child>>>,
+    ) -> Result<Self, String> {
+        let args =
+            build_export_nv12_ffmpeg_args(width, height, fps, encoder, audio_plan, temp_path);
+        Self::spawn_with_args(ffmpeg_bin, &args, encoder, temp_path, child_slot)
     }
 
     fn check_child_exited(&self) -> Option<String> {
@@ -2123,6 +2294,7 @@ impl ExportManager {
                 ActiveExportSession {
                     port: 0,
                     is_audio_only: true,
+                    is_native_gpu: false,
                     output_path,
                     temp_path,
                     cancel_flag,
@@ -2132,6 +2304,7 @@ impl ExportManager {
                     encoder_child: Arc::new(Mutex::new(Some(child))),
                     decoder_child: Arc::new(Mutex::new(None)),
                     conn_handles: Arc::new(Mutex::new(Vec::new())),
+                    native_threads: Vec::new(),
                     accept_thread: None,
                     writer_thread: None,
                     stderr_thread,
@@ -2149,6 +2322,18 @@ impl ExportManager {
         }
 
         check_output_file_writable(&output_path)?;
+
+        if request.use_native_gpu.unwrap_or(false) {
+            return self.start_native_gpu_session(
+                probe_cache,
+                request,
+                source_media,
+                ffmpeg_bin,
+                output_path,
+                temp_path,
+                emitter,
+            );
+        }
 
         let decode_segments = Arc::new(plan_clip_decode_segments(
             &request.clips,
@@ -2495,6 +2680,7 @@ impl ExportManager {
             ActiveExportSession {
                 port,
                 is_audio_only: false,
+                is_native_gpu: false,
                 output_path,
                 temp_path,
                 cancel_flag,
@@ -2504,6 +2690,7 @@ impl ExportManager {
                 encoder_child,
                 decoder_child,
                 conn_handles,
+                native_threads: Vec::new(),
                 accept_thread: Some(accept_thread),
                 writer_thread: Some(writer_thread),
                 stderr_thread: None,
@@ -2514,6 +2701,595 @@ impl ExportManager {
             export_id,
             frame_stream_port: port,
             auth_token,
+            selected_encoder,
+            decode_width: source_media.decode_width,
+            decode_height: source_media.decode_height,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_native_gpu_session(
+        &self,
+        probe_cache: &EncoderProbeCache,
+        request: StartExportRequest,
+        source_media: ExportSourceMedia,
+        ffmpeg_bin: PathBuf,
+        output_path: PathBuf,
+        temp_path: PathBuf,
+        emitter: ProgressEmitter,
+    ) -> Result<StartExportResponse, AppError> {
+        let decode_segments = Arc::new(plan_clip_decode_segments(
+            &request.clips,
+            request.fps,
+            request.total_frames,
+        ));
+        let fallback_chain = select_video_encoder_chain(probe_cache, request.format)?;
+        let audio_plan = build_audio_filter_plan(
+            1,
+            source_media.system_audio_path.as_deref(),
+            source_media.mic_audio_path.as_deref(),
+            &request.clips,
+            &request.audio_mix,
+        );
+
+        let appearance = request
+            .appearance
+            .unwrap_or_else(|| source_media.project.appearance.clone());
+        let cursor_cfg = request
+            .cursor
+            .unwrap_or_else(|| source_media.project.cursor.clone());
+        let zooms = request
+            .zooms
+            .unwrap_or_else(|| source_media.project.zooms.clone());
+        let pointer_engine = source_media.pointer_path.as_ref().and_then(|p| {
+            let raw = std::fs::read_to_string(p).ok()?;
+            let track: PointerTrackFile = serde_json::from_str(&raw).ok()?;
+            Some(PointerTrackEngine::new(&track, cursor_cfg.smoothness))
+        });
+
+        let compositor = Arc::new(
+            GpuExportCompositor::new(
+                request.width,
+                request.height,
+                source_media.decode_width,
+                source_media.decode_height,
+                cursor_cfg.style,
+            )
+            .map_err(|detail| AppError {
+                code: AppErrorCode::EncoderInitFailed,
+                message: "初始化原生 GPU 导出合成器失败".into(),
+                detail: Some(detail),
+            })?,
+        );
+
+        let encoder_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let mut initial_sink: Option<FfmpegExportSink> = None;
+        let mut initial_encoder_idx = 0usize;
+        let mut last_spawn_err = None;
+        for (idx, candidate) in fallback_chain.iter().enumerate() {
+            match FfmpegExportSink::spawn_nv12(
+                &ffmpeg_bin,
+                request.width,
+                request.height,
+                request.fps,
+                candidate,
+                audio_plan.as_ref(),
+                &temp_path,
+                encoder_child.clone(),
+            ) {
+                Ok(sink) => {
+                    initial_sink = Some(sink);
+                    initial_encoder_idx = idx;
+                    break;
+                }
+                Err(err) => last_spawn_err = Some(err),
+            }
+        }
+        let Some(initial_sink) = initial_sink else {
+            return Err(AppError {
+                code: AppErrorCode::EncoderInitFailed,
+                message: "启动导出 FFmpeg 子进程失败".into(),
+                detail: last_spawn_err,
+            });
+        };
+        let selected_encoder = initial_sink.encoder_name().to_string();
+
+        let seq = EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let export_id = format!("exp-{seq}");
+        let total_frames = request.total_frames;
+        let decode_nv12_bytes = (source_media.decode_width as usize)
+            * (source_media.decode_height as usize)
+            * 3
+            / 2;
+        let out_nv12_bytes = compositor.nv12_frame_bytes();
+
+        let (decode_pool_tx, decode_pool_rx) = bounded::<Vec<u8>>(4);
+        for _ in 0..4 {
+            let _ = decode_pool_tx.send(vec![0u8; decode_nv12_bytes]);
+        }
+        let (decoded_tx, decoded_rx) = bounded::<(u64, Vec<u8>)>(3);
+
+        let (slot_pool_tx, slot_pool_rx) = bounded::<usize>(READBACK_SLOTS);
+        for slot in 0..READBACK_SLOTS {
+            let _ = slot_pool_tx.send(slot);
+        }
+        let (readback_tx, readback_rx) = bounded::<(u64, usize)>(READBACK_SLOTS);
+
+        let (encode_pool_tx, encode_pool_rx) = bounded::<Vec<u8>>(4);
+        for _ in 0..4 {
+            let _ = encode_pool_tx.send(vec![0u8; out_nv12_bytes]);
+        }
+        let (encoded_tx, encoded_rx) = bounded::<(u64, Vec<u8>)>(3);
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let finish_flag = Arc::new(AtomicBool::new(false));
+        let error_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let decoder_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+
+        let record_err = |slot: &Mutex<Option<String>>, flag: &AtomicBool, msg: String| {
+            let mut guard = slot.lock();
+            if guard.is_none() {
+                *guard = Some(msg);
+            }
+            flag.store(true, Ordering::Release);
+        };
+
+        // Thread 1: Sequential NV12 decode from FFmpeg
+        let dec_ffmpeg = ffmpeg_bin.clone();
+        let dec_video = source_media.video_path.clone();
+        let dec_segments = decode_segments;
+        let dec_src_w = source_media.project.source_media.width;
+        let dec_src_h = source_media.project.source_media.height;
+        let dec_w = source_media.decode_width;
+        let dec_h = source_media.decode_height;
+        let dec_fps = request.fps.max(1);
+        let dec_cancel = cancel_flag.clone();
+        let dec_error = error_slot.clone();
+        let dec_child_slot = decoder_child.clone();
+
+        let decode_thread = thread::Builder::new()
+            .name(format!("xstudio-export-decode-{seq}"))
+            .spawn(move || {
+                let mut frame_idx = 0u64;
+                let mut last_frame = vec![0u8; decode_nv12_bytes];
+                for segment in dec_segments.iter() {
+                    if dec_cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let args = build_decode_nv12_ffmpeg_args(
+                        &dec_video, segment, dec_fps, dec_src_w, dec_src_h, dec_w, dec_h,
+                    );
+                    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                    let mut child = match spawn_media_command(
+                        &dec_ffmpeg,
+                        &arg_refs,
+                        Stdio::null(),
+                        Stdio::piped(),
+                        Stdio::null(),
+                    ) {
+                        Ok(c) => c,
+                        Err(err) => {
+                            record_err(
+                                &dec_error,
+                                &dec_cancel,
+                                format!("启动导出解码 FFmpeg 子进程失败: {err}"),
+                            );
+                            break;
+                        }
+                    };
+                    let Some(mut stdout) = child.stdout.take() else {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        record_err(
+                            &dec_error,
+                            &dec_cancel,
+                            "无法获取导出解码 FFmpeg stdout 句柄".into(),
+                        );
+                        break;
+                    };
+                    {
+                        let mut guard = dec_child_slot.lock();
+                        if dec_cancel.load(Ordering::Acquire) {
+                            drop(stdout);
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                        if let Some(mut prev) = guard.replace(child) {
+                            let _ = prev.kill();
+                            let _ = prev.wait();
+                        }
+                    }
+
+                    let mut produced = 0u64;
+                    let mut hit_eof = false;
+                    while produced < segment.frame_count && !dec_cancel.load(Ordering::Acquire) {
+                        let mut buf = loop {
+                            if dec_cancel.load(Ordering::Acquire) {
+                                break Vec::new();
+                            }
+                            match decode_pool_rx.recv_timeout(CHANNEL_POLL_TIMEOUT) {
+                                Ok(b) => break b,
+                                Err(RecvTimeoutError::Timeout) => continue,
+                                Err(RecvTimeoutError::Disconnected) => break Vec::new(),
+                            }
+                        };
+                        if buf.is_empty() || dec_cancel.load(Ordering::Acquire) {
+                            break;
+                        }
+
+                        if !hit_eof {
+                            let mut offset = 0usize;
+                            while offset < decode_nv12_bytes {
+                                match stdout.read(&mut buf[offset..]) {
+                                    Ok(0) => {
+                                        if offset == 0 {
+                                            buf.copy_from_slice(&last_frame);
+                                        } else {
+                                            buf[offset..].fill(0);
+                                        }
+                                        hit_eof = true;
+                                        break;
+                                    }
+                                    Ok(n) => offset += n,
+                                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+                                        continue
+                                    }
+                                    Err(err) => {
+                                        if !dec_cancel.load(Ordering::Acquire) {
+                                            record_err(
+                                                &dec_error,
+                                                &dec_cancel,
+                                                format!("读取导出解码帧失败: {err}"),
+                                            );
+                                        }
+                                        hit_eof = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !hit_eof {
+                                last_frame.copy_from_slice(&buf);
+                            }
+                        } else {
+                            buf.copy_from_slice(&last_frame);
+                        }
+
+                        let mut to_send = (frame_idx, buf);
+                        loop {
+                            if dec_cancel.load(Ordering::Acquire) {
+                                break;
+                            }
+                            match decoded_tx.send_timeout(to_send, CHANNEL_POLL_TIMEOUT) {
+                                Ok(()) => break,
+                                Err(SendTimeoutError::Timeout(v)) => to_send = v,
+                                Err(SendTimeoutError::Disconnected(_)) => {
+                                    dec_cancel.store(true, Ordering::Release);
+                                    break;
+                                }
+                            }
+                        }
+                        frame_idx += 1;
+                        produced += 1;
+                    }
+
+                    drop(stdout);
+                    terminate_child_slot(&dec_child_slot);
+                }
+                drop(decoded_tx);
+            })
+            .map_err(|err| {
+                terminate_child_slot(&encoder_child);
+                remove_temp_file_with_retry(&temp_path);
+                AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "无法启动原生导出解码线程".into(),
+                    detail: Some(err.to_string()),
+                }
+            })?;
+
+        // Thread 2a: GPU submit (upload NV12 + 6-layer composite + NV12 pack -> staging slot)
+        let gpu_submit_cancel = cancel_flag.clone();
+        let gpu_submit_error = error_slot.clone();
+        let gpu_submit_comp = compositor.clone();
+        let gpu_clips = request.clips;
+        let gpu_width = request.width;
+        let gpu_height = request.height;
+        let gpu_src_w = source_media.project.source_media.width;
+        let gpu_src_h = source_media.project.source_media.height;
+        let gpu_fps = request.fps.max(1);
+
+        let gpu_submit_thread = match thread::Builder::new()
+            .name(format!("xstudio-export-gpu-submit-{seq}"))
+            .spawn(move || {
+                let timeline_map = TimelineMap::new(&gpu_clips);
+                let mut ptr_engine = pointer_engine;
+
+                while !gpu_submit_cancel.load(Ordering::Acquire) {
+                    let (frame_idx, src_buf) = match decoded_rx.recv_timeout(CHANNEL_POLL_TIMEOUT) {
+                        Ok(pair) => pair,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
+
+                    let slot = loop {
+                        if gpu_submit_cancel.load(Ordering::Acquire) {
+                            let _ = decode_pool_tx.try_send(src_buf);
+                            return;
+                        }
+                        match slot_pool_rx.recv_timeout(CHANNEL_POLL_TIMEOUT) {
+                            Ok(s) => break s,
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                let _ = decode_pool_tx.try_send(src_buf);
+                                return;
+                            }
+                        }
+                    };
+
+                    let scene = evaluate_frame_scene(
+                        frame_idx,
+                        gpu_fps,
+                        gpu_width,
+                        gpu_height,
+                        gpu_src_w,
+                        gpu_src_h,
+                        &timeline_map,
+                        &zooms,
+                        &cursor_cfg,
+                        ptr_engine.as_mut(),
+                    );
+                    if let Err(err) =
+                        gpu_submit_comp.submit_frame(slot, &src_buf, &appearance, &scene)
+                    {
+                        let _ = decode_pool_tx.try_send(src_buf);
+                        record_err(&gpu_submit_error, &gpu_submit_cancel, err);
+                        break;
+                    }
+                    let _ = decode_pool_tx.try_send(src_buf);
+
+                    let mut item = (frame_idx, slot);
+                    loop {
+                        if gpu_submit_cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match readback_tx.send_timeout(item, CHANNEL_POLL_TIMEOUT) {
+                            Ok(()) => break,
+                            Err(SendTimeoutError::Timeout(v)) => item = v,
+                            Err(SendTimeoutError::Disconnected(_)) => return,
+                        }
+                    }
+                }
+                drop(readback_tx);
+            }) {
+            Ok(h) => h,
+            Err(err) => {
+                cancel_flag.store(true, Ordering::Release);
+                terminate_child_slot(&decoder_child);
+                terminate_child_slot(&encoder_child);
+                let _ = decode_thread.join();
+                remove_temp_file_with_retry(&temp_path);
+                return Err(AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "无法启动原生 GPU 提交线程".into(),
+                    detail: Some(err.to_string()),
+                });
+            }
+        };
+
+        // Thread 2b: Dedicated GPU readback & memcpy thread (overlaps CPU copy with GPU execution)
+        let gpu_rb_cancel = cancel_flag.clone();
+        let gpu_rb_error = error_slot.clone();
+        let gpu_rb_comp = compositor;
+        let gpu_encode_pool_tx = encode_pool_tx.clone();
+
+        let gpu_readback_thread = match thread::Builder::new()
+            .name(format!("xstudio-export-gpu-readback-{seq}"))
+            .spawn(move || {
+                while !gpu_rb_cancel.load(Ordering::Acquire) {
+                    let (frame_idx, slot) = match readback_rx.recv_timeout(CHANNEL_POLL_TIMEOUT) {
+                        Ok(pair) => pair,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
+
+                    let mut out_buf = loop {
+                        if gpu_rb_cancel.load(Ordering::Acquire) {
+                            let _ = slot_pool_tx.try_send(slot);
+                            return;
+                        }
+                        match encode_pool_rx.recv_timeout(CHANNEL_POLL_TIMEOUT) {
+                            Ok(b) => break b,
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => {
+                                let _ = slot_pool_tx.try_send(slot);
+                                return;
+                            }
+                        }
+                    };
+
+                    if let Err(err) = gpu_rb_comp.readback_frame(slot, &mut out_buf) {
+                        let _ = slot_pool_tx.try_send(slot);
+                        let _ = gpu_encode_pool_tx.try_send(out_buf);
+                        record_err(&gpu_rb_error, &gpu_rb_cancel, err);
+                        break;
+                    }
+                    let _ = slot_pool_tx.try_send(slot);
+
+                    let mut item = (frame_idx, out_buf);
+                    loop {
+                        if gpu_rb_cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match encoded_tx.send_timeout(item, CHANNEL_POLL_TIMEOUT) {
+                            Ok(()) => break,
+                            Err(SendTimeoutError::Timeout(v)) => item = v,
+                            Err(SendTimeoutError::Disconnected(_)) => return,
+                        }
+                    }
+                }
+                drop(encoded_tx);
+            }) {
+            Ok(h) => h,
+            Err(err) => {
+                cancel_flag.store(true, Ordering::Release);
+                terminate_child_slot(&decoder_child);
+                terminate_child_slot(&encoder_child);
+                let _ = decode_thread.join();
+                let _ = gpu_submit_thread.join();
+                remove_temp_file_with_retry(&temp_path);
+                return Err(AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "无法启动原生 GPU 读回线程".into(),
+                    detail: Some(err.to_string()),
+                });
+            }
+        };
+
+        // Thread 3: Encoder feeder with early hardware fallback & 10Hz progress
+        let writer_cancel = cancel_flag.clone();
+        let writer_error_slot = error_slot.clone();
+        let writer_export_id = export_id.clone();
+        let writer_ffmpeg_bin = ffmpeg_bin;
+        let writer_temp_path = temp_path.clone();
+        let writer_encoder_child = encoder_child.clone();
+        let writer_audio_plan = audio_plan;
+        let writer_width = request.width;
+        let writer_height = request.height;
+        let writer_fps = request.fps;
+
+        let writer_thread = match thread::Builder::new()
+            .name(format!("xstudio-export-writer-{seq}"))
+            .spawn(move || -> Result<u64, String> {
+                let mut feeder = ExportEarlyFallbackFeeder::new(
+                    fallback_chain,
+                    initial_encoder_idx,
+                    Box::new(initial_sink),
+                    move |next_encoder| {
+                        let sink = FfmpegExportSink::spawn_nv12(
+                            &writer_ffmpeg_bin,
+                            writer_width,
+                            writer_height,
+                            writer_fps,
+                            next_encoder,
+                            writer_audio_plan.as_ref(),
+                            &writer_temp_path,
+                            writer_encoder_child.clone(),
+                        )?;
+                        Ok(Box::new(sink) as Box<dyn ExportEncoderSink>)
+                    },
+                );
+                let mut encoded_frames = 0u64;
+                let started = Instant::now();
+                let mut last_progress = started;
+
+                let mut emit_progress = |frames: u64, active_encoder: &str, force: bool| {
+                    let now = Instant::now();
+                    if force
+                        || now.saturating_duration_since(last_progress) >= PROGRESS_INTERVAL
+                        || frames == total_frames
+                    {
+                        last_progress = now;
+                        let elapsed = now
+                            .saturating_duration_since(started)
+                            .as_secs_f64()
+                            .max(0.001);
+                        emitter(ExportProgressPayload {
+                            export_id: writer_export_id.clone(),
+                            encoded_frames: frames,
+                            total_frames,
+                            percent: (frames as f64 / total_frames as f64 * 100.0)
+                                .clamp(0.0, 100.0),
+                            speed_fps: frames as f64 / elapsed,
+                            active_encoder: active_encoder.to_string(),
+                        });
+                    }
+                };
+
+                while encoded_frames < total_frames {
+                    if writer_cancel.load(Ordering::Acquire) {
+                        feeder.flush_and_close();
+                        return Err("导出已取消".into());
+                    }
+                    match encoded_rx.recv_timeout(CHANNEL_POLL_TIMEOUT) {
+                        Ok((_idx, buf)) => match feeder.write_frame(&buf, &writer_cancel) {
+                            Ok(switched) => {
+                                let _ = encode_pool_tx.try_send(buf);
+                                encoded_frames += 1;
+                                emit_progress(encoded_frames, feeder.active_encoder(), switched);
+                            }
+                            Err(msg) => {
+                                let _ = encode_pool_tx.try_send(buf);
+                                feeder.flush_and_close();
+                                if !writer_cancel.load(Ordering::Acquire) {
+                                    let mut guard = writer_error_slot.lock();
+                                    if guard.is_none() {
+                                        *guard = Some(msg.clone());
+                                    }
+                                    writer_cancel.store(true, Ordering::Release);
+                                }
+                                return Err(msg);
+                            }
+                        },
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+
+                feeder.flush_and_close();
+                if encoded_frames < total_frames && !writer_cancel.load(Ordering::Acquire) {
+                    return Err(format!(
+                        "导出帧数不完整: 仅收到 {encoded_frames} / {total_frames} 帧"
+                    ));
+                }
+                Ok(encoded_frames)
+            }) {
+            Ok(h) => h,
+            Err(err) => {
+                cancel_flag.store(true, Ordering::Release);
+                terminate_child_slot(&decoder_child);
+                terminate_child_slot(&encoder_child);
+                let _ = decode_thread.join();
+                let _ = gpu_submit_thread.join();
+                let _ = gpu_readback_thread.join();
+                remove_temp_file_with_retry(&temp_path);
+                return Err(AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "无法启动导出编码写入线程".into(),
+                    detail: Some(err.to_string()),
+                });
+            }
+        };
+
+        self.cancel_tokens
+            .lock()
+            .insert(export_id.clone(), cancel_flag.clone());
+        self.sessions.lock().insert(
+            export_id.clone(),
+            ActiveExportSession {
+                port: 0,
+                is_audio_only: false,
+                is_native_gpu: true,
+                output_path,
+                temp_path,
+                cancel_flag,
+                finish_flag,
+                error_slot,
+                active_streams: Arc::new(Mutex::new(HashMap::new())),
+                encoder_child,
+                decoder_child,
+                conn_handles: Arc::new(Mutex::new(Vec::new())),
+                native_threads: vec![decode_thread, gpu_submit_thread, gpu_readback_thread],
+                accept_thread: None,
+                writer_thread: Some(writer_thread),
+                stderr_thread: None,
+            },
+        );
+
+        Ok(StartExportResponse {
+            export_id,
+            frame_stream_port: 0,
+            auth_token: String::new(),
             selected_encoder,
             decode_width: source_media.decode_width,
             decode_height: source_media.decode_height,
@@ -2559,15 +3335,21 @@ impl ExportManager {
             });
         }
 
-        session.finish_flag.store(true, Ordering::Release);
-        session.wake_listener();
+        if session.is_native_gpu {
+            for h in std::mem::take(&mut session.native_threads) {
+                let _ = h.join();
+            }
+        } else {
+            session.finish_flag.store(true, Ordering::Release);
+            session.wake_listener();
 
-        if let Some(h) = session.accept_thread.take() {
-            let _ = h.join();
+            if let Some(h) = session.accept_thread.take() {
+                let _ = h.join();
+            }
+            session.terminate_decoder();
+            session.shutdown_all_streams();
+            session.join_all_connections();
         }
-        session.terminate_decoder();
-        session.shutdown_all_streams();
-        session.join_all_connections();
 
         let worker_res = session
             .writer_thread
@@ -2656,6 +3438,9 @@ impl ExportManager {
             let _ = h.join();
         }
         session.join_all_connections();
+        for h in std::mem::take(&mut session.native_threads) {
+            let _ = h.join();
+        }
         if let Some(h) = session.writer_thread.take() {
             let _ = h.join();
         }
@@ -2714,6 +3499,10 @@ mod tests {
                 mic_volume: 100.0,
                 ducking_enabled: false,
             },
+            appearance: None,
+            cursor: None,
+            zooms: None,
+            use_native_gpu: None,
         }
     }
 
@@ -2937,6 +3726,10 @@ mod tests {
                 total_frames: 0,
                 clips: project.clips,
                 audio_mix: project.audio_mix,
+                appearance: None,
+                cursor: None,
+                zooms: None,
+                use_native_gpu: None,
             };
             let err = manager
                 .start_session_with_emitter(&cache, req, Arc::new(|_| {}))
@@ -3197,6 +3990,10 @@ mod tests {
                 mic_volume: 100.0,
                 ducking_enabled: false,
             },
+            appearance: None,
+            cursor: None,
+            zooms: None,
+            use_native_gpu: None,
         };
 
         let resp = manager
@@ -3288,6 +4085,10 @@ mod tests {
                 mic_volume: 100.0,
                 ducking_enabled: false,
             },
+            appearance: None,
+            cursor: None,
+            zooms: None,
+            use_native_gpu: None,
         };
         let resp2 = manager
             .start_session_with_emitter(&cache, req2, Arc::new(|_| {}))
@@ -3421,6 +4222,10 @@ mod tests {
                 total_frames: 30,
                 clips: project.clips.clone(),
                 audio_mix: project.audio_mix.clone(),
+                appearance: None,
+                cursor: None,
+                zooms: None,
+                use_native_gpu: None,
             };
             let h264_err = manager
                 .start_session_with_emitter(&cache, req_h264, Arc::new(|_| {}))
@@ -3439,6 +4244,10 @@ mod tests {
                 total_frames: 30,
                 clips: project.clips.clone(),
                 audio_mix: project.audio_mix.clone(),
+                appearance: None,
+                cursor: None,
+                zooms: None,
+                use_native_gpu: None,
             };
             let hevc_err = manager
                 .start_session_with_emitter(&cache, req_hevc, Arc::new(|_| {}))
@@ -3457,6 +4266,10 @@ mod tests {
                 total_frames: 0,
                 clips: project.clips.clone(),
                 audio_mix: project.audio_mix.clone(),
+                appearance: None,
+                cursor: None,
+                zooms: None,
+                use_native_gpu: None,
             };
             let m4a_err = manager
                 .start_session_with_emitter(&cache, req_m4a, Arc::new(|_| {}))

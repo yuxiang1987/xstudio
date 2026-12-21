@@ -1498,6 +1498,10 @@ fn qa_ac4d2_2k60_10s_hw_fallback_and_cancel_cleanup() {
         total_frames,
         clips: project.clips.clone(),
         audio_mix: project.audio_mix.clone(),
+        appearance: None,
+        cursor: None,
+        zooms: None,
+        use_native_gpu: None,
     };
     let resp = manager
         .start_session_with_emitter(&cache, req, Arc::new(|_| {}))

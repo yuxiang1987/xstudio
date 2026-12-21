@@ -1,21 +1,2 @@
-# XStudio Windows x64 FFmpeg / FFprobe Sidecar SHA-256 Checksums
-#
-# Official Upstream Source:
-#   Distribution : Gyan.dev FFmpeg Essentials Static Build (Windows x64)
-#   Version      : 9.0.2-essentials_build-www.gyan.dev
-#   Release Page : https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2
-#   Archive URL  : https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip
-#
-# Local Build Reproduction:
-#   1. Download ffmpeg-9.0.2-essentials_build.zip from the official source above
-#      (or install `choco install ffmpeg --version=9.0.2`).
-#   2. Copy `bin/ffmpeg.exe`  -> `src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe`
-#      Copy `bin/ffprobe.exe` -> `src-tauri/binaries/ffprobe-x86_64-pc-windows-msvc.exe`
-#   3. Verify SHA-256 hashes in PowerShell:
-#      Get-FileHash src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe, src-tauri/binaries/ffprobe-x86_64-pc-windows-msvc.exe -Algorithm SHA256
-#
-# Note: `src-tauri/binaries/*.exe` (~100 MB each) are excluded via `.gitignore`
-# to keep the Git repository lightweight while preserving deterministic hash verification.
-
-3256173F3F8BFFD7DF12227C68ADF68025EDB1832273A9530688A7BB1ED8EDEC  ffmpeg-x86_64-pc-windows-msvc.exe
-F0D36ECBBDD3BCFAC3EFA078C96C7271C2E68B3810595552AC3B7F17E9A65C52  ffprobe-x86_64-pc-windows-msvc.exe
+﻿04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00  ffmpeg-x86_64-pc-windows-msvc.exe
+3a7e2dc003dc2cd1472827e4c7c4f056ae1ae0ae7c5bbc580c99b49827351ba4  ffprobe-x86_64-pc-windows-msvc.exe

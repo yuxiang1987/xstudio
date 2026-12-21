@@ -9,15 +9,27 @@ use crate::commands::export_cmd::HardwareEncoderReport;
 use crate::media::ffmpeg_cmd::{resolve_media_binary, spawn_media_command};
 
 pub const PROBE_TIMEOUT_MS: u64 = 1500;
-pub const H264_CANDIDATES: [&str; 4] = ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"];
-pub const HEVC_CANDIDATES: [&str; 4] = ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"];
+pub const H264_CANDIDATES: [&str; 5] = [
+    "h264_nvenc",
+    "h264_qsv",
+    "h264_amf",
+    "h264_mf",
+    "libx264",
+];
+pub const HEVC_CANDIDATES: [&str; 5] = [
+    "hevc_nvenc",
+    "hevc_qsv",
+    "hevc_amf",
+    "hevc_mf",
+    "libx265",
+];
 
 const PROBE_POLL_INTERVAL_MS: u64 = 10;
 
 /// 构造 `256x256` 单帧硬件编码实测参数（避开 NVENC 约 `146x146` 最小分辨率下限）。
-/// 对应 `docs/TDD.md:884` 的全部 16 项参数。
-pub fn build_probe_args(candidate: &str) -> [&str; 16] {
-    [
+/// 对应 `docs/TDD.md:884` 的基础参数；对 MediaFoundation 编码器额外要求 `-hw_encoding true` 与 `nv12`。
+pub fn build_probe_args(candidate: &str) -> Vec<&str> {
+    let mut args = vec![
         "-hide_banner",
         "-loglevel",
         "error",
@@ -29,12 +41,14 @@ pub fn build_probe_args(candidate: &str) -> [&str; 16] {
         "1",
         "-c:v",
         candidate,
-        "-pix_fmt",
-        "yuv420p",
-        "-f",
-        "null",
-        "-",
-    ]
+    ];
+    if matches!(candidate, "h264_mf" | "hevc_mf") {
+        args.extend(["-hw_encoding", "true", "-pix_fmt", "nv12"]);
+    } else {
+        args.extend(["-pix_fmt", "yuv420p"]);
+    }
+    args.extend(["-f", "null", "-"]);
+    args
 }
 
 /// 返回 `docs/TDD.md:888-898` 定义的导出期标准编码器参数。
@@ -45,9 +59,7 @@ pub fn encoder_export_args(encoder: &str) -> &'static [&'static str] {
     match encoder {
         "h264_nvenc" => &[
             "-preset",
-            "p4",
-            "-tune",
-            "hq",
+            "p2",
             "-rc",
             "vbr",
             "-cq",
@@ -79,12 +91,18 @@ pub fn encoder_export_args(encoder: &str) -> &'static [&'static str] {
             "-profile:v",
             "high",
         ],
-        "libx264" => &["-preset", "medium", "-crf", "20", "-profile:v", "high"],
+        "h264_mf" => &[
+            "-rate_control",
+            "quality",
+            "-quality",
+            "85",
+            "-hw_encoding",
+            "true",
+        ],
+        "libx264" => &["-preset", "veryfast", "-crf", "20", "-profile:v", "high"],
         "hevc_nvenc" => &[
             "-preset",
-            "p4",
-            "-tune",
-            "hq",
+            "p2",
             "-rc",
             "vbr",
             "-cq",
@@ -114,7 +132,17 @@ pub fn encoder_export_args(encoder: &str) -> &'static [&'static str] {
             "-tag:v",
             "hvc1",
         ],
-        "libx265" => &["-preset", "medium", "-crf", "22", "-tag:v", "hvc1"],
+        "hevc_mf" => &[
+            "-rate_control",
+            "quality",
+            "-quality",
+            "85",
+            "-hw_encoding",
+            "true",
+            "-tag:v",
+            "hvc1",
+        ],
+        "libx265" => &["-preset", "fast", "-crf", "22", "-tag:v", "hvc1"],
         _ => &[],
     }
 }
@@ -245,11 +273,11 @@ mod tests {
     fn candidate_order_matches_prd() {
         assert_eq!(
             H264_CANDIDATES,
-            ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"]
+            ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"]
         );
         assert_eq!(
             HEVC_CANDIDATES,
-            ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"]
+            ["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf", "libx265"]
         );
     }
 

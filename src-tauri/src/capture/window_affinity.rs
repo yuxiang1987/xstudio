@@ -1,5 +1,5 @@
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -113,9 +113,9 @@ pub fn hide_floating_windows_if_unverified(app: &AppHandle, state: &StealthState
     }
 }
 
-/// 仅在隐身回读校验失败时创建最小系统托盘降级入口（停止录制、显示/隐藏控制条与退出）。
+/// 初始化系统托盘图标（左键唤出窗口，右键提供停止录制、显示/隐藏控制条与退出）。
 /// 若托盘已创建则幂等返回 `Ok(())`。
-pub fn init_fallback_tray(app: &AppHandle) -> Result<(), tauri::Error> {
+pub fn init_app_tray(app: &AppHandle, stealth_verified: bool) -> Result<(), tauri::Error> {
     if app.tray_by_id(TRAY_ID).is_some() {
         return Ok(());
     }
@@ -129,12 +129,42 @@ pub fn init_fallback_tray(app: &AppHandle) -> Result<(), tauri::Error> {
     )?;
     let toggle_item =
         MenuItem::with_id(app, MENU_TOGGLE_ISLAND_ID, "显示/隐藏控制条", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "退出", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT_ID, "退出 KinoCap", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&stop_item, &toggle_item, &quit_item])?;
 
+    let tooltip = if stealth_verified {
+        "KinoCap"
+    } else {
+        "KinoCap（防录制隐身已降级至托盘）"
+    };
+
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("KinoCap（防录制隐身已降级至托盘）")
+        .tooltip(tooltip)
         .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app_handle = tray.app_handle();
+                if let Some(editor) = app_handle.get_webview_window("editor-main") {
+                    if editor.is_visible().unwrap_or(false) {
+                        let _ = editor.unminimize();
+                        let _ = editor.show();
+                        let _ = editor.set_focus();
+                        return;
+                    }
+                }
+                if let Some(window) = app_handle.get_webview_window(RECORDER_ISLAND_LABEL) {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+        })
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
             MENU_STOP_RECORDING_ID => {
                 if let Some(manager) =
@@ -159,6 +189,7 @@ pub fn init_fallback_tray(app: &AppHandle) -> Result<(), tauri::Error> {
                     if window.is_visible().unwrap_or(false) {
                         let _ = window.hide();
                     } else {
+                        let _ = window.unminimize();
                         let _ = window.show();
                         let _ = window.set_focus();
                     }
@@ -176,6 +207,12 @@ pub fn init_fallback_tray(app: &AppHandle) -> Result<(), tauri::Error> {
 
     builder.build(app)?;
     Ok(())
+}
+
+/// 仅在隐身回读校验失败时创建最小系统托盘降级入口（停止录制、显示/隐藏控制条与退出）。
+/// 若托盘已创建则幂等返回 `Ok(())`。
+pub fn init_fallback_tray(app: &AppHandle) -> Result<(), tauri::Error> {
+    init_app_tray(app, false)
 }
 
 #[cfg(test)]

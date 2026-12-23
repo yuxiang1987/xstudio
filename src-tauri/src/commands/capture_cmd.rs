@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::{Condvar, Mutex, RwLock};
@@ -30,7 +30,7 @@ use crate::input::hotkeys::HotkeyRegistryState;
 use crate::input::mouse_hook::MouseHookHandle;
 use crate::media::hw_probe::EncoderProbeCache;
 use crate::media::realtime_encoder::{RealtimeEncoderConfig, RealtimeEncoderHandle};
-use crate::project::schema::{Marker, PointerEventRecord, PointerTrackFile, StopTrigger};
+use crate::project::schema::{PointerEventRecord, PointerTrackFile, StopTrigger};
 use crate::project::storage::{
     self, InitialProjectParams, CURRENT_SCHEMA_VERSION, PROJECT_FILE_NAME, RAW_VIDEO_NAME,
 };
@@ -74,7 +74,6 @@ pub struct CaptureSourcesResponse {
 #[serde(rename_all = "camelCase")]
 pub struct HotkeyStatus {
     pub toggle_rec_ok: bool,
-    pub live_marker_ok: bool,
     pub conflicts: Vec<String>,
 }
 
@@ -129,16 +128,15 @@ pub struct RecordingSummary {
     pub duration_sec: f64,
     pub pointer_sample_count: u64,
     pub click_count: u64,
-    pub live_marker_count: u64,
     pub stop_reason: StopTrigger,
 }
 
 const EDITOR_MAIN_LABEL: &str = "editor-main";
 const EVENT_STATE_CHANGED: &str = "recorder://state-changed";
-const EVENT_LIVE_MARKER_ADDED: &str = "recorder://live-marker-added";
 const EVENT_TARGET_WINDOW_ALERT: &str = "recorder://target-window-alert";
 const EVENT_EDITOR_OPEN_PROJECT: &str = "editor://open-project";
 const EVENT_REGION_MONITOR_BOUND: &str = "region-selector://monitor-bound";
+const EVENT_REGION_RESET: &str = "region-selector://reset";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -201,13 +199,6 @@ struct RecorderStateChangedPayload {
     summary: Option<RecordingSummary>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RecorderLiveMarkerAddedPayload {
-    marker: Marker,
-    total_count: usize,
-}
-
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum TargetWindowAlertKind {
@@ -234,8 +225,6 @@ struct ActiveSession {
     audio: AudioCaptureHandle,
     mouse_hook: MouseHookHandle,
     cursor_probe: CursorProbeHandle,
-    markers: Vec<Marker>,
-    next_marker_seq: u64,
     window_watcher: Option<JoinHandle<()>>,
     disk_guard: Option<DiskSpaceGuardHandle>,
 }
@@ -453,6 +442,12 @@ impl RecordingManager {
         }
         self.refresh_island_rect(app);
 
+        // 启动 WGC 采集前强制隐藏全屏区域框选覆盖层，避免 Windows 11 DWM 将全屏透明 WDA_EXCLUDEFROMCAPTURE 窗口合成为纯黑帧。
+        if let Some(selector) = app.get_webview_window(REGION_SELECTOR_LABEL) {
+            let _ = apply_cursor_passthrough(&selector, false);
+            let _ = selector.hide();
+        }
+
         if let Some(preview) = app.try_state::<MicPreviewManager>() {
             preview.stop();
         }
@@ -594,8 +589,6 @@ impl RecordingManager {
             audio,
             mouse_hook,
             cursor_probe,
-            markers: Vec::new(),
-            next_marker_seq: 1,
             window_watcher,
             disk_guard,
         });
@@ -624,7 +617,6 @@ impl RecordingManager {
             project_dir_str,
             pointer_sample_count,
             click_count,
-            live_marker_count,
             events,
         ) = if let Some(mut session) = active {
             if let Some(guard) = session.disk_guard.as_ref() {
@@ -679,7 +671,6 @@ impl RecordingManager {
                 duration_sec,
                 has_system_audio: audio_result.has_system_audio,
                 has_mic_audio: audio_result.has_mic_audio,
-                markers: session.markers,
             });
             let project_file = session.project_dir.join(PROJECT_FILE_NAME);
             if let Err(err) = storage::save_project_atomic(&project_file, &project) {
@@ -687,17 +678,15 @@ impl RecordingManager {
             }
 
             let sample_count = probe_result.events.len() as u64;
-            let marker_count = project.markers.len() as u64;
             (
                 project_file.to_string_lossy().into_owned(),
                 session.project_dir.to_string_lossy().into_owned(),
                 sample_count,
                 probe_result.click_count,
-                marker_count,
                 probe_result.events,
             )
         } else {
-            (String::new(), String::new(), 0, 0, 0, Vec::new())
+            (String::new(), String::new(), 0, 0, Vec::new())
         };
 
         self.inner.state.lock().last_pointer_events = events;
@@ -709,7 +698,6 @@ impl RecordingManager {
             duration_sec,
             pointer_sample_count,
             click_count,
-            live_marker_count,
             stop_reason,
         };
 
@@ -739,53 +727,6 @@ impl RecordingManager {
             Some(summary.clone()),
         );
         Ok(summary)
-    }
-
-    pub(crate) fn add_live_marker_internal(
-        &self,
-        app: &AppHandle,
-        label: Option<String>,
-    ) -> Result<Marker, AppError> {
-        let time = self
-            .inner
-            .clock
-            .sample_pts_sec(Instant::now())
-            .ok_or_else(|| AppError {
-                code: AppErrorCode::InvalidStateTransition,
-                message: "仅允许在录制态且已捕获首帧后添加实时标记".into(),
-                detail: None,
-            })?;
-
-        let (marker, total_count) = {
-            let mut guard = self.inner.state.lock();
-            let session = guard.active.as_mut().ok_or_else(|| AppError {
-                code: AppErrorCode::InvalidStateTransition,
-                message: "当前不存在活跃的录制会话".into(),
-                detail: None,
-            })?;
-            let seq = session.next_marker_seq;
-            session.next_marker_seq += 1;
-            let marker_label = label
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("标记 {seq}"));
-            let marker = Marker {
-                id: format!("marker-{seq}"),
-                time,
-                label: marker_label,
-            };
-            session.markers.push(marker.clone());
-            (marker, session.markers.len())
-        };
-
-        let _ = app.emit(
-            EVENT_LIVE_MARKER_ADDED,
-            RecorderLiveMarkerAddedPayload {
-                marker: marker.clone(),
-                total_count,
-            },
-        );
-        Ok(marker)
     }
 }
 
@@ -838,6 +779,53 @@ fn align_selector_to_monitor_rect(window: &tauri::WebviewWindow, rect: PhysicalR
 
     let _ = window.set_position(tauri::PhysicalPosition::new(rect.left, rect.top));
     let _ = window.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
+}
+
+/// 通过 Win32 `SetWindowPos` 始终将 `recorder-island` 置顶于 `region-selector` 之上，
+/// 避免框选拖拽覆盖灵动岛区域后 `region-selector` 拦截点击导致无法开始录制。
+fn keep_island_above_selector(app: &AppHandle) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+
+    let Some(island) = app.get_webview_window(RECORDER_ISLAND_LABEL) else {
+        return;
+    };
+    if !island.is_visible().unwrap_or(false) {
+        return;
+    }
+    let Ok(island_raw) = island.hwnd() else {
+        return;
+    };
+    let island_hwnd = HWND(island_raw.0);
+    // SAFETY: island_raw 与 selector 句柄均来自 Tauri 有效顶层窗口。
+    unsafe {
+        let _ = SetWindowPos(
+            island_hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        if let Some(selector) = app.get_webview_window(REGION_SELECTOR_LABEL) {
+            if selector.is_visible().unwrap_or(false) {
+                if let Ok(sel_raw) = selector.hwnd() {
+                    let _ = SetWindowPos(
+                        HWND(sel_raw.0),
+                        Some(island_hwnd),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn resolve_capture_source(
@@ -981,6 +969,7 @@ pub fn set_region_selector_state(
         })?;
 
     if !visible {
+        let _ = app.emit_to(REGION_SELECTOR_LABEL, EVENT_REGION_RESET, ());
         let _ = apply_cursor_passthrough(&window, false);
         let _ = window.hide();
         return Ok(());
@@ -1051,6 +1040,7 @@ pub fn set_region_selector_state(
     })?;
 
     // 保持悬浮录制岛位于区域框选覆盖层之上，确保开录/停止按钮始终可点击。
+    keep_island_above_selector(&app);
     if let Some(island) = app.get_webview_window(RECORDER_ISLAND_LABEL) {
         if island.is_visible().unwrap_or(false) {
             let _ = island.set_focus();
@@ -1074,6 +1064,12 @@ pub fn set_region_selector_state(
             badge_label,
         },
     );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn raise_recorder_island(app: AppHandle) -> Result<(), AppError> {
+    keep_island_above_selector(&app);
     Ok(())
 }
 
@@ -1293,15 +1289,6 @@ pub fn resume_recording(
 }
 
 #[tauri::command]
-pub fn add_live_marker(
-    app: AppHandle,
-    state: State<'_, RecordingManager>,
-    label: Option<String>,
-) -> Result<Marker, AppError> {
-    state.add_live_marker_internal(&app, label)
-}
-
-#[tauri::command]
 pub fn stop_recording(
     app: AppHandle,
     state: State<'_, RecordingManager>,
@@ -1314,6 +1301,7 @@ mod tests {
     use super::*;
     use crate::capture::wgc_session::CropRect;
     use serde_json::json;
+    use std::time::Instant;
 
     #[test]
     fn serializes_capture_source_tagged_enum_and_request() {
@@ -1603,7 +1591,6 @@ mod tests {
                         duration_sec,
                         has_system_audio: false,
                         has_mic_audio: false,
-                        markers: Vec::new(),
                     });
                     let project_file = dir_cb.join(PROJECT_FILE_NAME);
                     storage::save_project_atomic(&project_file, &project).unwrap();
@@ -1615,7 +1602,6 @@ mod tests {
                         duration_sec,
                         pointer_sample_count: 0,
                         click_count: 0,
-                        live_marker_count: 0,
                         stop_reason: StopTrigger::LowDiskSpace,
                     });
                 },

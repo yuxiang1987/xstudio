@@ -30,6 +30,7 @@ pub struct AppError {
 }
 
 impl AppError {
+    #[allow(dead_code)]
     pub fn not_implemented(command: &str) -> Self {
         Self {
             code: AppErrorCode::InvalidStateTransition,

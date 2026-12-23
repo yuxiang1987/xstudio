@@ -8,7 +8,7 @@ use crate::commands::project_cmd::ProjectAssetUrls;
 use crate::project::schema::{
     AppearanceConfig, AspectRatioPreset, AudioMixConfig, BackgroundPresetId, CursorClickEffect,
     CursorConfig, CursorRenderStyle, ExportConfig, ExportFormat, ExportResolution, FrameStyle,
-    Marker, PointerTrackFile, ProjectSchema, SourceMediaInfo, TimelineClip,
+    PointerTrackFile, ProjectSchema, SourceMediaInfo, TimelineClip,
 };
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -368,7 +368,6 @@ pub struct InitialProjectParams {
     pub duration_sec: f64,
     pub has_system_audio: bool,
     pub has_mic_audio: bool,
-    pub markers: Vec<Marker>,
 }
 
 pub fn build_initial_project(params: InitialProjectParams) -> ProjectSchema {
@@ -400,7 +399,6 @@ pub fn build_initial_project(params: InitialProjectParams) -> ProjectSchema {
             source_start: 0.0,
             source_end: params.duration_sec,
         }],
-        markers: params.markers,
         zooms: Vec::new(),
         appearance: AppearanceConfig {
             background_id: BackgroundPresetId::Ocean,
@@ -462,7 +460,6 @@ mod tests {
             duration_sec: 5.5,
             has_system_audio: true,
             has_mic_audio: false,
-            markers: Vec::new(),
         });
 
         let updated_at = save_project_atomic(&project_file, &project).unwrap();
@@ -511,7 +508,6 @@ mod tests {
             duration_sec: 1.0,
             has_system_audio: false,
             has_mic_audio: false,
-            markers: Vec::new(),
         });
         project.schema_version = 99;
         let err = save_project_atomic(&project_file, &project).unwrap_err();
@@ -552,7 +548,6 @@ mod tests {
             duration_sec: 3.0,
             has_system_audio: true,
             has_mic_audio: true,
-            markers: Vec::new(),
         });
         save_project_atomic(&project_file, &project).unwrap();
         std::fs::write(proj_dir.join(RAW_VIDEO_NAME), b"video-data").unwrap();

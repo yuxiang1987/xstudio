@@ -5,20 +5,25 @@ import { applyScenePreset, SCENE_PRESETS } from './editorWorkbench';
 import { PointerTrackEngine } from './pointerTrack';
 import {
   TimelineMap,
+  buildZoomMotionSwitchPatch,
+  computeClampedTransitionDuration,
   computeZoomAnchorScrollLeft,
+  convertAllZoomsMotionType,
   rippleDeleteClip,
   snapTimelineTime,
   splitClipAt,
 } from './timelineOps';
-import { evaluateZoomState } from './zoomInterpolator';
+import { evaluateZoomMotionState, evaluateZoomState } from './zoomInterpolator';
 import type { PointerTrackFile, ProjectAssetUrls, ProjectSchema, ZoomClip } from './types';
 import {
+  addZoomAction,
   applyProjectStep,
   beginProjectTransaction,
   commitProjectTransaction,
   deleteSelectedAction,
   getEditorState,
   redoAction,
+  setDefaultZoomMotionType,
   setLoadedProject,
   setSelection,
   setTool,
@@ -81,7 +86,6 @@ function makeBaseProject(durationSec = 12): ProjectSchema {
       },
     ],
     zooms: [],
-    markers: [],
     audioMix: {
       systemVolume: 100,
       micVolume: 100,
@@ -338,16 +342,12 @@ describe('PRD V1.0 AC Verification Matrix (P6-T4)', () => {
     expect(getEditorState().tool).toBe('select');
   });
 
-  test('AC-4C.2: 波纹删除多轨联动（A/B/C + M1/M2 + Z1）与最后一段保护', () => {
+  test('AC-4C.2: 波纹删除多轨联动（A/B/C + Z1）与最后一段保护', () => {
     const project = makeBaseProject(12.0);
     project.clips = [
       { id: 'A', sourceStart: 0, sourceEnd: 4, label: 'A' },
       { id: 'B', sourceStart: 4, sourceEnd: 8, label: 'B' },
       { id: 'C', sourceStart: 8, sourceEnd: 12, label: 'C' },
-    ];
-    project.markers = [
-      { id: 'M1', time: 5.0, label: 'M1' },
-      { id: 'M2', time: 10.0, label: 'M2' },
     ];
     project.zooms = [
       {
@@ -371,7 +371,6 @@ describe('PRD V1.0 AC Verification Matrix (P6-T4)', () => {
 
     expect(mapAfterB.totalDuration).toBeCloseTo(8.0, 4);
     expect(mapAfterB.segments[1]!.outputStart).toBeCloseTo(4.0, 4);
-    expect(afterB.markers.map((m) => [m.id, m.time])).toEqual([['M2', 6.0]]);
     expect(afterB.zooms.length).toBe(1);
     expect(afterB.zooms[0]!.startTime).toBeCloseTo(5.0, 4);
     expect(afterB.zooms[0]!.endTime).toBeCloseTo(7.0, 4);
@@ -439,5 +438,95 @@ describe('PRD V1.0 AC Verification Matrix (P6-T4)', () => {
 
     const bypassed = snapTimelineTime(rawTime, [markerTime], newPxPerSec, true, true);
     expect(bypassed).toBeCloseTo(rawTime, 6);
+  });
+
+  test('AC-4A.3: FocuSee 2D/3D 模式切换、1.00x~4.00x、4 档速度 45% 钳制、默认风格与批量切换合并撤销', () => {
+    const project = makeBaseProject(10.0);
+    const clip: ZoomClip = {
+      id: 'z-ac-4a3',
+      startTime: 1.0,
+      endTime: 5.0,
+      enterDuration: 0.7,
+      exitDuration: 0.7,
+      scale: 1.6,
+      mode: 'auto',
+      focus: { x: 0.5, y: 0.5 },
+      origin: 'manual',
+      easing: 'spring',
+      motionType: '2d',
+    };
+    project.zooms = [clip];
+    setLoadedProject('mock/project.xsc', project, MOCK_ASSET_URLS, null);
+
+    // 1. 切换为 3D 空间并补全默认 3D 参数
+    applyProjectStep((prev) => ({
+      ...prev,
+      zooms: prev.zooms.map((z) =>
+        z.id === clip.id ? { ...z, ...buildZoomMotionSwitchPatch(z, '3d') } : z,
+      ),
+    }));
+    expect(getEditorState().project!.zooms[0]).toMatchObject({
+      motionType: '3d',
+      intensity: 'default',
+      tiltPreset: 'auto',
+    });
+
+    // 2. 验证 1.00x 纯 3D 透视与 3.50x/4.00x 缩放、速度预设快 (0.45s)、强烈 (±20°) + 右倾 + 手动 offsetX=+20%
+    const fastSec = computeClampedTransitionDuration(clip, 0.45);
+    expect(fastSec).toBe(0.45);
+    applyProjectStep((prev) => ({
+      ...prev,
+      zooms: prev.zooms.map((z) =>
+        z.id === clip.id
+          ? {
+              ...z,
+              scale: 1.0,
+              enterDuration: fastSec,
+              exitDuration: fastSec,
+              intensity: 'strong',
+              tiltPreset: 'right',
+              mode: 'fixed',
+              offsetX: 0.2,
+            }
+          : z,
+      ),
+    }));
+
+    const atMid1x = evaluateZoomMotionState(getEditorState().project!.zooms, 3.0);
+    expect(atMid1x.motionType).toBe('3d');
+    expect(atMid1x.scale).toBeCloseTo(1.0, 5);
+    expect(atMid1x.rotateY).toBeLessThan(-10); // right preset at strong (±20°) produces negative yaw
+    expect(atMid1x.offsetX).toBeCloseTo(0.2, 5);
+
+    // 3. 连续拖动 3D 滑杆（scale 1.00x -> 3.50x）通过事务合并为 1 条撤销记录
+    beginProjectTransaction();
+    for (let i = 1; i <= 10; i += 1) {
+      const nextScale = Number((1.0 + i * 0.25).toFixed(2));
+      updateProjectLive((prev) => ({
+        ...prev,
+        zooms: prev.zooms.map((z) => (z.id === clip.id ? { ...z, scale: nextScale } : z)),
+      }));
+    }
+    expect(commitProjectTransaction()).toBe(true);
+    expect(getEditorState().project!.zooms[0]!.scale).toBeCloseTo(3.5, 5);
+
+    undoAction();
+    expect(getEditorState().project!.zooms[0]!.scale).toBeCloseTo(1.0, 5);
+
+    // 4. 默认风格切换为 3D 后手动新增缩放块继承 3D，且全片一键切换为 2D 可一步撤销
+    setDefaultZoomMotionType('3d');
+    const afterAdd = addZoomAction(6.0);
+    expect(afterAdd).not.toBeNull();
+    expect(afterAdd!.zooms).toHaveLength(2);
+    expect(afterAdd!.zooms[1]!.motionType).toBe('3d');
+
+    applyProjectStep((prev) => convertAllZoomsMotionType(prev, '2d'));
+    expect(getEditorState().project!.zooms.every((z) => z.motionType === '2d')).toBe(true);
+
+    undoAction();
+    expect(getEditorState().project!.zooms.every((z) => z.motionType === '3d')).toBe(true);
+
+    // 恢复默认风格以免影响其他用例
+    setDefaultZoomMotionType('2d');
   });
 });

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use crate::project::schema::{
     AppearanceConfig, CursorClickEffect, CursorConfig, CursorKind, CursorRenderStyle, FrameStyle,
-    NormalizedPoint, PointerEventKind, PointerEventRecord, PointerTrackFile, TimelineClip,
-    ZoomClip, ZoomEasing, ZoomFocusMode,
+    Motion3DIntensity, Motion3DTiltPreset, NormalizedPoint, PointerEventKind, PointerEventRecord,
+    PointerTrackFile, TimelineClip, ZoomClip, ZoomEasing, ZoomFocusMode, ZoomMotionType,
 };
 
 pub const MAXIMUM_CONTINUOUS_INPUT_GAP: f64 = 0.12;
@@ -41,6 +41,22 @@ pub const CURSOR_VISIBILITY_EPSILON: f64 = 0.001;
 const MAX_ZOOM_TRANSITION_RATIO: f64 = 0.45;
 const SPRING_DAMPING_RATIO: f64 = 0.96;
 const SPRING_OMEGA: f64 = 10.0;
+
+pub const MIN_ZOOM_SCALE: f64 = 1.0;
+pub const MAX_ZOOM_SCALE: f64 = 4.0;
+pub const PERSPECTIVE_FOCAL_FACTOR: f64 = 1.65;
+pub const MAX_CUSTOM_ROTATE_X_DEG: f64 = 25.0;
+pub const MAX_CUSTOM_ROTATE_Y_DEG: f64 = 25.0;
+pub const MAX_CUSTOM_ROTATE_Z_DEG: f64 = 15.0;
+pub const MAX_MANUAL_OFFSET: f64 = 0.35;
+
+const TILT_AUTO_RX_SLOPE: f64 = 0.72;
+const TILT_AUTO_RX_BIAS: f64 = 0.14;
+const TILT_AUTO_RY_SLOPE: f64 = 0.85;
+const TILT_AUTO_RY_BIAS: f64 = 0.22;
+const TILT_AUTO_RZ_SLOPE: f64 = 0.12;
+const DETERMINANT_EPSILON: f64 = 1e-12;
+const DEG_TO_RAD: f64 = std::f64::consts::PI / 180.0;
 
 #[inline]
 fn clamp(value: f64, min: f64, max: f64) -> f64 {
@@ -1111,17 +1127,122 @@ pub fn evaluate_zoom_clip_progress(clip: &ZoomClip, time: f64) -> f64 {
     1.0
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub struct EvaluatedZoomState {
     pub scale: f64,
     pub focus: NormalizedPoint,
 }
 
-pub fn evaluate_zoom_state(
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EulerAngles3D {
+    pub rotate_x: f64,
+    pub rotate_y: f64,
+    pub rotate_z: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EvaluatedZoomMotionState {
+    pub scale: f64,
+    pub focus: NormalizedPoint,
+    pub progress: f64,
+    pub motion_type: ZoomMotionType,
+    pub rotate_x: f64,
+    pub rotate_y: f64,
+    pub rotate_z: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardHomographyParams {
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    pub anchor_x: f64,
+    pub anchor_y: f64,
+    pub rotate_x: f64,
+    pub rotate_y: f64,
+    pub rotate_z: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+pub fn get_motion_3d_max_angle(intensity: Option<Motion3DIntensity>) -> f64 {
+    match intensity.unwrap_or(Motion3DIntensity::Default) {
+        Motion3DIntensity::Subtle => 7.0,
+        Motion3DIntensity::Default => 13.0,
+        Motion3DIntensity::Strong => 20.0,
+    }
+}
+
+pub fn compute_motion_3d_target_angles(clip: &ZoomClip, focus: NormalizedPoint) -> EulerAngles3D {
+    if clip.motion_type.unwrap_or(ZoomMotionType::TwoD) != ZoomMotionType::ThreeD {
+        return EulerAngles3D {
+            rotate_x: 0.0,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+        };
+    }
+
+    let max_deg = get_motion_3d_max_angle(clip.intensity);
+    match clip.tilt_preset.unwrap_or(Motion3DTiltPreset::Auto) {
+        Motion3DTiltPreset::Auto => {
+            let dx = clamp(focus.x - 0.5, -0.5, 0.5) * 2.0;
+            let dy = clamp(focus.y - 0.5, -0.5, 0.5) * 2.0;
+            EulerAngles3D {
+                rotate_x: dy * max_deg * TILT_AUTO_RX_SLOPE
+                    + max_deg * TILT_AUTO_RX_BIAS * (1.0 - dy.abs()),
+                rotate_y: -dx * max_deg * TILT_AUTO_RY_SLOPE
+                    + max_deg * TILT_AUTO_RY_BIAS * (1.0 - dx.abs()),
+                rotate_z: -dx * dy * max_deg * TILT_AUTO_RZ_SLOPE,
+            }
+        }
+        Motion3DTiltPreset::Left => EulerAngles3D {
+            rotate_x: max_deg * TILT_AUTO_RX_BIAS,
+            rotate_y: max_deg * TILT_AUTO_RY_SLOPE,
+            rotate_z: 0.0,
+        },
+        Motion3DTiltPreset::Right => EulerAngles3D {
+            rotate_x: max_deg * TILT_AUTO_RX_BIAS,
+            rotate_y: -max_deg * TILT_AUTO_RY_SLOPE,
+            rotate_z: 0.0,
+        },
+        Motion3DTiltPreset::Top => EulerAngles3D {
+            rotate_x: -max_deg * TILT_AUTO_RX_SLOPE,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+        },
+        Motion3DTiltPreset::Bottom => EulerAngles3D {
+            rotate_x: max_deg * TILT_AUTO_RX_SLOPE,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+        },
+        Motion3DTiltPreset::Custom => EulerAngles3D {
+            rotate_x: clamp(
+                clip.rotate_x.unwrap_or(0.0),
+                -MAX_CUSTOM_ROTATE_X_DEG,
+                MAX_CUSTOM_ROTATE_X_DEG,
+            ),
+            rotate_y: clamp(
+                clip.rotate_y.unwrap_or(0.0),
+                -MAX_CUSTOM_ROTATE_Y_DEG,
+                MAX_CUSTOM_ROTATE_Y_DEG,
+            ),
+            rotate_z: clamp(
+                clip.rotate_z.unwrap_or(0.0),
+                -MAX_CUSTOM_ROTATE_Z_DEG,
+                MAX_CUSTOM_ROTATE_Z_DEG,
+            ),
+        },
+    }
+}
+
+pub fn evaluate_zoom_motion_state(
     zooms: &[ZoomClip],
     time: f64,
     pointer_focus: Option<NormalizedPoint>,
-) -> EvaluatedZoomState {
+) -> EvaluatedZoomMotionState {
     let mut active_clip: Option<&ZoomClip> = None;
     let mut best_progress = 0.0;
 
@@ -1137,15 +1258,29 @@ pub fn evaluate_zoom_state(
     }
 
     let Some(clip) = active_clip else {
-        return EvaluatedZoomState {
+        return EvaluatedZoomMotionState {
             scale: 1.0,
             focus: NormalizedPoint { x: 0.5, y: 0.5 },
+            progress: 0.0,
+            motion_type: ZoomMotionType::TwoD,
+            rotate_x: 0.0,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         };
     };
     if best_progress <= 0.0 {
-        return EvaluatedZoomState {
+        return EvaluatedZoomMotionState {
             scale: 1.0,
             focus: NormalizedPoint { x: 0.5, y: 0.5 },
+            progress: 0.0,
+            motion_type: ZoomMotionType::TwoD,
+            rotate_x: 0.0,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         };
     }
 
@@ -1162,9 +1297,184 @@ pub fn evaluate_zoom_state(
         clip.focus
     };
 
-    EvaluatedZoomState {
-        scale: 1.0 + (clip.scale - 1.0) * best_progress,
+    let clamped_target_scale = clamp(clip.scale, MIN_ZOOM_SCALE, MAX_ZOOM_SCALE);
+    let motion_type = clip.motion_type.unwrap_or(ZoomMotionType::TwoD);
+    let target_angles = compute_motion_3d_target_angles(clip, focus);
+    let target_offset_x = if motion_type == ZoomMotionType::ThreeD && clip.mode == ZoomFocusMode::Fixed {
+        clamp(clip.offset_x.unwrap_or(0.0), -MAX_MANUAL_OFFSET, MAX_MANUAL_OFFSET)
+    } else {
+        0.0
+    };
+    let target_offset_y = if motion_type == ZoomMotionType::ThreeD && clip.mode == ZoomFocusMode::Fixed {
+        clamp(clip.offset_y.unwrap_or(0.0), -MAX_MANUAL_OFFSET, MAX_MANUAL_OFFSET)
+    } else {
+        0.0
+    };
+
+    EvaluatedZoomMotionState {
+        scale: 1.0 + (clamped_target_scale - 1.0) * best_progress,
         focus,
+        progress: best_progress,
+        motion_type,
+        rotate_x: target_angles.rotate_x * best_progress,
+        rotate_y: target_angles.rotate_y * best_progress,
+        rotate_z: target_angles.rotate_z * best_progress,
+        offset_x: target_offset_x * best_progress,
+        offset_y: target_offset_y * best_progress,
+    }
+}
+
+/// Computes the forward 3x3 perspective homography `H` (row-major) mapping card-local pixels
+/// `(px, py, 1)` to output canvas homogeneous coordinates `(ox * w, oy * w, w)`.
+/// Rotation order: `R = Rz(rotate_z) * Ry(rotate_y) * Rx(rotate_x)`.
+/// Focal length: `f = 1.65 * max(width, height)`.
+pub fn compute_card_homography(params: &CardHomographyParams) -> [f64; 9] {
+    let rx = params.rotate_x * DEG_TO_RAD;
+    let ry = params.rotate_y * DEG_TO_RAD;
+    let rz = params.rotate_z * DEG_TO_RAD;
+
+    let (sx_rot, cx_rot) = rx.sin_cos();
+    let (sy_rot, cy_rot) = ry.sin_cos();
+    let (sz_rot, cz_rot) = rz.sin_cos();
+
+    // First two columns of R = Rz(rz) * Ry(ry) * Rx(rx) acting on the z = 0 card plane.
+    let r00 = cz_rot * cy_rot;
+    let r10 = sz_rot * cy_rot;
+    let r20 = -sy_rot;
+
+    let r01 = cz_rot * sy_rot * sx_rot - sz_rot * cx_rot;
+    let r11 = sz_rot * sy_rot * sx_rot + cz_rot * cx_rot;
+    let r21 = cy_rot * sx_rot;
+
+    let f = PERSPECTIVE_FOCAL_FACTOR * params.width.max(params.height).max(1.0);
+    let c0 = -params.anchor_x * params.scale + params.offset_x * params.width;
+    let c1 = -params.anchor_y * params.scale + params.offset_y * params.height;
+    let cx = params.width * 0.5;
+    let cy = params.height * 0.5;
+
+    let h20 = -(r20 * params.scale) / f;
+    let h21 = -(r21 * params.scale) / f;
+    let h22 = 1.0 - (r20 * c0 + r21 * c1) / f;
+
+    let h00 = r00 * params.scale + cx * h20;
+    let h01 = r01 * params.scale + cx * h21;
+    let h02 = r00 * c0 + r01 * c1 + cx * h22;
+
+    let h10 = r10 * params.scale + cy * h20;
+    let h11 = r11 * params.scale + cy * h21;
+    let h12 = r10 * c0 + r11 * c1 + cy * h22;
+
+    [h00, h01, h02, h10, h11, h12, h20, h21, h22]
+}
+
+pub fn invert_mat3(m: &[f64; 9]) -> Option<[f64; 9]> {
+    let [m00, m01, m02, m10, m11, m12, m20, m21, m22] = *m;
+
+    let a00 = m11 * m22 - m12 * m21;
+    let a01 = -(m01 * m22 - m02 * m21);
+    let a02 = m01 * m12 - m02 * m11;
+
+    let a10 = -(m10 * m22 - m12 * m20);
+    let a11 = m00 * m22 - m02 * m20;
+    let a12 = -(m00 * m12 - m02 * m10);
+
+    let a20 = m10 * m21 - m11 * m20;
+    let a21 = -(m00 * m21 - m01 * m20);
+    let a22 = m00 * m11 - m01 * m10;
+
+    let det = m00 * a00 + m01 * a10 + m02 * a20;
+    if !det.is_finite() || det.abs() <= DETERMINANT_EPSILON {
+        return None;
+    }
+
+    let inv_det = 1.0 / det;
+    Some([
+        a00 * inv_det,
+        a01 * inv_det,
+        a02 * inv_det,
+        a10 * inv_det,
+        a11 * inv_det,
+        a12 * inv_det,
+        a20 * inv_det,
+        a21 * inv_det,
+        a22 * inv_det,
+    ])
+}
+
+/// Computes the analytic 3x3 inverse homography `H^-1` mapping output canvas pixels `(ox, oy, 1)`
+/// back to card-local homogeneous coordinates `(px * w, py * w, w)`.
+/// Falls back safely to a 2D affine inverse (or identity) if the determinant is near zero.
+pub fn compute_card_homography_inverse(params: &CardHomographyParams) -> [f64; 9] {
+    let forward = compute_card_homography(params);
+    if let Some(inverse) = invert_mat3(&forward) {
+        return inverse;
+    }
+
+    let safe_scale = if params.scale.is_finite() && params.scale.abs() > 1e-6 {
+        params.scale
+    } else {
+        1.0
+    };
+    let fallback = compute_card_homography(&CardHomographyParams {
+        width: if params.width.is_finite() && params.width > 0.0 {
+            params.width
+        } else {
+            1.0
+        },
+        height: if params.height.is_finite() && params.height > 0.0 {
+            params.height
+        } else {
+            1.0
+        },
+        scale: safe_scale,
+        anchor_x: if params.anchor_x.is_finite() {
+            params.anchor_x
+        } else {
+            0.0
+        },
+        anchor_y: if params.anchor_y.is_finite() {
+            params.anchor_y
+        } else {
+            0.0
+        },
+        rotate_x: 0.0,
+        rotate_y: 0.0,
+        rotate_z: 0.0,
+        offset_x: if params.offset_x.is_finite() {
+            params.offset_x
+        } else {
+            0.0
+        },
+        offset_y: if params.offset_y.is_finite() {
+            params.offset_y
+        } else {
+            0.0
+        },
+    });
+    invert_mat3(&fallback).unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+}
+
+#[cfg(test)]
+pub fn project_point_by_homography(h: &[f64; 9], x: f64, y: f64) -> (f64, f64, f64) {
+    let w = h[6] * x + h[7] * y + h[8];
+    let safe_w = if w.abs() > DETERMINANT_EPSILON { w } else { 1.0 };
+    (
+        (h[0] * x + h[1] * y + h[2]) / safe_w,
+        (h[3] * x + h[4] * y + h[5]) / safe_w,
+        w,
+    )
+}
+
+#[cfg(test)]
+pub fn evaluate_zoom_state(
+    zooms: &[ZoomClip],
+    time: f64,
+    pointer_focus: Option<NormalizedPoint>,
+) -> EvaluatedZoomState {
+    let state = evaluate_zoom_motion_state(zooms, time, pointer_focus);
+    EvaluatedZoomState {
+        scale: state.scale,
+        focus: state.focus,
     }
 }
 
@@ -1296,7 +1606,7 @@ pub struct FrameSceneParams {
     pub source_width: u32,
     pub source_height: u32,
     pub output_time_sec: f64,
-    pub zoom: EvaluatedZoomState,
+    pub zoom: EvaluatedZoomMotionState,
     pub cursor: Option<FrameCursorRenderParams>,
 }
 
@@ -1316,7 +1626,7 @@ pub fn evaluate_frame_scene(
     let output_time = (frame_idx as f64 / fps.max(1) as f64).min(timeline_map.total_duration);
     let pointer_eval = pointer_engine
         .map(|eng| eng.evaluate_at_output(output_time, timeline_map, cursor_cfg));
-    let zoom = evaluate_zoom_state(
+    let zoom = evaluate_zoom_motion_state(
         zooms,
         output_time,
         pointer_eval.map(|p| p.position),
@@ -1381,6 +1691,7 @@ pub fn parse_hex_color(hex: &str) -> [f32; 3] {
 /// Computes the 2x3 inverse affine transform mapping output canvas pixel `(ox, oy)` back
 /// to card-space coordinates `(px, py)` matching Canvas2D's transform order:
 /// `translate(w/2, h/2) * [tilt3D] * scale(zoom, zoom) * translate(-anchorX, -anchorY)`.
+#[cfg(test)]
 pub fn compute_inverse_camera_transform(
     width: f64,
     height: f64,
@@ -1438,6 +1749,89 @@ pub fn compute_inverse_camera_transform(
     )
 }
 
+/// Computes the unified 3x3 inverse camera homography `H^-1` (row-major) mapping output canvas
+/// pixel `(ox, oy, 1)` back to card-local homogeneous coordinates `(px * w, py * w, w)`.
+/// - `ZoomMotionType::ThreeD` clips use true 3D perspective via `compute_card_homography_inverse`.
+/// - `ZoomMotionType::TwoD` clips with legacy `appearance.tilt_3d` enabled keep the affine skew
+///   compatibility path embedded in a 3x3 matrix whose bottom row is `[0.0, 0.0, 1.0]`.
+/// - Standard `ZoomMotionType::TwoD` clips produce an exact 2D affine inverse with bottom row
+///   `[0.0, 0.0, 1.0]`.
+pub fn compute_inverse_camera_homography(
+    width: f64,
+    height: f64,
+    appearance: &AppearanceConfig,
+    zoom: EvaluatedZoomMotionState,
+    card: Rect,
+    output_time_sec: f64,
+) -> [f64; 9] {
+    let zoom_scale = zoom.scale.max(1.0);
+    let focus_x = card.x + clamp(zoom.focus.x, 0.0, 1.0) * card.width;
+    let focus_y = card.y + clamp(zoom.focus.y, 0.0, 1.0) * card.height;
+    let half_w = width / (2.0 * zoom_scale);
+    let half_h = height / (2.0 * zoom_scale);
+    let anchor_x = clamp(focus_x, half_w, width - half_w);
+    let anchor_y = clamp(focus_y, half_h, height - half_h);
+
+    let has_3d_angles = zoom.rotate_x.abs() > 1e-6
+        || zoom.rotate_y.abs() > 1e-6
+        || zoom.rotate_z.abs() > 1e-6;
+    if zoom.motion_type == ZoomMotionType::ThreeD || has_3d_angles {
+        return compute_card_homography_inverse(&CardHomographyParams {
+            width,
+            height,
+            scale: zoom_scale,
+            anchor_x,
+            anchor_y,
+            rotate_x: zoom.rotate_x,
+            rotate_y: zoom.rotate_y,
+            rotate_z: zoom.rotate_z,
+            offset_x: zoom.offset_x,
+            offset_y: zoom.offset_y,
+        });
+    }
+
+    if appearance.tilt_3d {
+        let t = if output_time_sec.is_finite() {
+            output_time_sec
+        } else {
+            0.0
+        };
+        let skew = (t * 0.6).sin() * 0.018;
+        let m00 = 0.97 * zoom_scale;
+        let m10 = skew * zoom_scale;
+        let m01 = -0.025 * zoom_scale;
+        let m11 = 0.96 * zoom_scale;
+
+        let tx = width * 0.5 - (m00 * anchor_x + m01 * anchor_y) + zoom.offset_x * width;
+        let ty = height * 0.5 - (m10 * anchor_x + m11 * anchor_y) + zoom.offset_y * height;
+
+        let det = m00 * m11 - m01 * m10;
+        let inv_det = if det.abs() > 1e-12 { 1.0 / det } else { 1.0 };
+
+        let im00 = m11 * inv_det;
+        let im01 = -m01 * inv_det;
+        let im10 = -m10 * inv_det;
+        let im11 = m00 * inv_det;
+        let itx = -(im00 * tx + im01 * ty);
+        let ity = -(im10 * tx + im11 * ty);
+
+        return [im00, im01, itx, im10, im11, ity, 0.0, 0.0, 1.0];
+    }
+
+    compute_card_homography_inverse(&CardHomographyParams {
+        width,
+        height,
+        scale: zoom_scale,
+        anchor_x,
+        anchor_y,
+        rotate_x: 0.0,
+        rotate_y: 0.0,
+        rotate_z: 0.0,
+        offset_x: zoom.offset_x,
+        offset_y: zoom.offset_y,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1463,6 +1857,14 @@ mod tests {
             focus: NormalizedPoint { x: 0.2, y: 0.3 },
             origin: ZoomOrigin::Automatic,
             easing: ZoomEasing::Spring,
+            motion_type: None,
+            intensity: None,
+            tilt_preset: None,
+            rotate_x: None,
+            rotate_y: None,
+            rotate_z: None,
+            offset_x: None,
+            offset_y: None,
         };
         let mid = evaluate_zoom_state(&[clip], 2.5, Some(NormalizedPoint { x: 0.8, y: 0.4 }));
         assert!((mid.scale - 1.6).abs() < 1e-9);
@@ -1548,5 +1950,313 @@ mod tests {
         let py = im[2] * 960.0 + im[3] * 540.0 + it[1];
         assert!(px > 0.0 && px < 1920.0);
         assert!(py > 0.0 && py < 1080.0);
+    }
+
+    fn multiply_mat3(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
+        [
+            a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
+            a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
+            a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
+            a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
+            a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
+            a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
+            a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
+            a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
+            a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
+        ]
+    }
+
+    #[test]
+    fn motion_3d_presets_clamping_and_auto_offset_zeroing() {
+        assert_eq!(get_motion_3d_max_angle(Some(Motion3DIntensity::Subtle)), 7.0);
+        assert_eq!(get_motion_3d_max_angle(Some(Motion3DIntensity::Default)), 13.0);
+        assert_eq!(get_motion_3d_max_angle(Some(Motion3DIntensity::Strong)), 20.0);
+        assert_eq!(get_motion_3d_max_angle(None), 13.0);
+
+        let base_clip = ZoomClip {
+            id: "z-3d".into(),
+            start_time: 0.0,
+            end_time: 4.0,
+            enter_duration: 1.0,
+            exit_duration: 1.0,
+            scale: 1.0, // Pure 3D perspective at 1.00x
+            mode: ZoomFocusMode::Auto,
+            focus: NormalizedPoint { x: 0.25, y: 0.25 },
+            origin: ZoomOrigin::Manual,
+            easing: ZoomEasing::Linear,
+            motion_type: Some(ZoomMotionType::ThreeD),
+            intensity: Some(Motion3DIntensity::Default),
+            tilt_preset: Some(Motion3DTiltPreset::Left),
+            rotate_x: None,
+            rotate_y: None,
+            rotate_z: None,
+            offset_x: Some(0.25),
+            offset_y: Some(-0.25),
+        };
+
+        let left = compute_motion_3d_target_angles(&base_clip, NormalizedPoint { x: 0.5, y: 0.5 });
+        assert!((left.rotate_x - 13.0 * 0.14).abs() < 1e-9);
+        assert!((left.rotate_y - 13.0 * 0.85).abs() < 1e-9);
+        assert!((left.rotate_z).abs() < 1e-9);
+
+        let custom_clip = ZoomClip {
+            tilt_preset: Some(Motion3DTiltPreset::Custom),
+            rotate_x: Some(40.0),
+            rotate_y: Some(-99.0),
+            rotate_z: Some(22.0),
+            ..base_clip.clone()
+        };
+        let clamped = compute_motion_3d_target_angles(&custom_clip, NormalizedPoint { x: 0.5, y: 0.5 });
+        assert_eq!(
+            clamped,
+            EulerAngles3D {
+                rotate_x: 25.0,
+                rotate_y: -25.0,
+                rotate_z: 15.0,
+            }
+        );
+
+        // mode == Auto must zero manual offsets even when offset_x/offset_y are provided.
+        let eval_auto = evaluate_zoom_motion_state(&[custom_clip.clone()], 0.5, Some(NormalizedPoint { x: 0.6, y: 0.4 }));
+        assert!((eval_auto.scale - 1.0).abs() < 1e-9);
+        assert!((eval_auto.progress - 0.5).abs() < 1e-9);
+        assert!((eval_auto.rotate_x - 12.5).abs() < 1e-9);
+        assert!((eval_auto.rotate_y - (-12.5)).abs() < 1e-9);
+        assert!((eval_auto.rotate_z - 7.5).abs() < 1e-9);
+        assert_eq!(eval_auto.offset_x, 0.0);
+        assert_eq!(eval_auto.offset_y, 0.0);
+
+        // mode == Fixed clamps manual offsets to [-0.35, 0.35] and interpolates by progress.
+        let fixed_clip = ZoomClip {
+            mode: ZoomFocusMode::Fixed,
+            offset_x: Some(0.9),
+            offset_y: Some(-0.8),
+            ..custom_clip
+        };
+        let eval_fixed = evaluate_zoom_motion_state(&[fixed_clip], 0.5, None);
+        assert!((eval_fixed.offset_x - 0.35 * 0.5).abs() < 1e-9);
+        assert!((eval_fixed.offset_y - (-0.35 * 0.5)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn homography_degenerates_to_exact_2d_affine_and_matches_ts_golden_vector() {
+        // 1. 2D mode exact affine inverse check
+        let params_2d = CardHomographyParams {
+            width: 1920.0,
+            height: 1080.0,
+            scale: 1.6,
+            anchor_x: 480.0,
+            anchor_y: 270.0,
+            rotate_x: 0.0,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+            offset_x: 0.1,
+            offset_y: -0.05,
+        };
+        let h_2d = compute_card_homography(&params_2d);
+        assert_eq!(h_2d[6], 0.0);
+        assert_eq!(h_2d[7], 0.0);
+        assert_eq!(h_2d[8], 1.0);
+
+        let h_2d_inv = compute_card_homography_inverse(&params_2d);
+        assert_eq!(h_2d_inv[6], 0.0);
+        assert_eq!(h_2d_inv[7], 0.0);
+        assert_eq!(h_2d_inv[8], 1.0);
+        assert!((h_2d_inv[0] - 1.0 / 1.6).abs() < 1e-12);
+        assert!((h_2d_inv[4] - 1.0 / 1.6).abs() < 1e-12);
+
+        // 2. Golden cross-language reference vector (shared identically with TS zoomInterpolator.test.ts)
+        let golden_h: [f64; 9] = [
+            1.637433095058764,
+            0.024800754039224646,
+            167.33591078120264,
+            0.016660728433764177,
+            1.6114656207909333,
+            96.90713273824127,
+            0.00004591667944539035,
+            0.000024810539172725535,
+            0.9712611482895768,
+        ];
+        let golden_h_inv: [f64; 9] = [
+            0.6137348443154208,
+            -0.007829540152414924,
+            -104.95749886049991,
+            -0.0046075835635891495,
+            0.6215666202800662,
+            -61.22269473019014,
+            -0.00002889681063411985,
+            -0.000015507566139197943,
+            1.036115023923922,
+        ];
+
+        let clip = ZoomClip {
+            id: "z-golden".into(),
+            start_time: 0.0,
+            end_time: 4.0,
+            enter_duration: 1.0,
+            exit_duration: 1.0,
+            scale: 1.6,
+            mode: ZoomFocusMode::Fixed,
+            focus: NormalizedPoint { x: 0.25, y: 0.25 },
+            origin: ZoomOrigin::Manual,
+            easing: ZoomEasing::Linear,
+            motion_type: Some(ZoomMotionType::ThreeD),
+            intensity: Some(Motion3DIntensity::Default),
+            tilt_preset: Some(Motion3DTiltPreset::Auto),
+            rotate_x: None,
+            rotate_y: None,
+            rotate_z: None,
+            offset_x: None,
+            offset_y: None,
+        };
+        let angles = compute_motion_3d_target_angles(&clip, NormalizedPoint { x: 0.25, y: 0.25 });
+        let progress = 0.75;
+        let params_3d = CardHomographyParams {
+            width: 1920.0,
+            height: 1080.0,
+            scale: 1.6,
+            anchor_x: 480.0,
+            anchor_y: 270.0,
+            rotate_x: angles.rotate_x * progress,
+            rotate_y: angles.rotate_y * progress,
+            rotate_z: angles.rotate_z * progress,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
+
+        let h = compute_card_homography(&params_3d);
+        let h_inv = compute_card_homography_inverse(&params_3d);
+        for i in 0..9 {
+            assert!(
+                (h[i] - golden_h[i]).abs() <= 1e-6,
+                "H[{i}] mismatch: rust={}, ts={}",
+                h[i],
+                golden_h[i]
+            );
+            assert!(
+                (h_inv[i] - golden_h_inv[i]).abs() <= 1e-6,
+                "H_inv[{i}] mismatch: rust={}, ts={}",
+                h_inv[i],
+                golden_h_inv[i]
+            );
+        }
+
+        // H * H^-1 == I
+        let prod = multiply_mat3(&h, &h_inv);
+        let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        for i in 0..9 {
+            assert!((prod[i] - identity[i]).abs() < 1e-9);
+        }
+
+        // 4 corners forward + inverse roundtrip error < 1e-4 px
+        for (px, py) in [
+            (0.0, 0.0),
+            (1920.0, 0.0),
+            (1920.0, 1080.0),
+            (0.0, 1080.0),
+        ] {
+            let (ox, oy, _) = project_point_by_homography(&h, px, py);
+            let (rx, ry, _) = project_point_by_homography(&h_inv, ox, oy);
+            assert!((rx - px).abs() < 1e-4);
+            assert!((ry - py).abs() < 1e-4);
+        }
+
+        // Singular matrix fallback safety
+        assert!(invert_mat3(&[0.0; 9]).is_none());
+        let safe_inv = compute_card_homography_inverse(&CardHomographyParams {
+            scale: 0.0,
+            ..params_3d
+        });
+        assert!(safe_inv.iter().all(|v| v.is_finite()));
+        assert_eq!(safe_inv[6], 0.0);
+        assert_eq!(safe_inv[7], 0.0);
+        assert_eq!(safe_inv[8], 1.0);
+    }
+
+    #[test]
+    fn inverse_camera_homography_covers_2d_legacy_tilt_and_3d_paths() {
+        let card = fit_card_rect(1920.0, 1080.0, 1920.0, 1080.0, 60.0, 45.0);
+        let mut appearance = AppearanceConfig {
+            background_id: BackgroundPresetId::Ocean,
+            show_background: true,
+            aspect_ratio: AspectRatioPreset::Ratio16x9,
+            padding: 60.0,
+            corner_radius: 16.0,
+            shadow_intensity: 30.0,
+            border_width: 0.0,
+            border_color: "#FFFFFF".into(),
+            frame_style: FrameStyle::Win11,
+            tilt_3d: false,
+        };
+
+        // 1. Standard 2D path matches legacy 2x3 inverse transform
+        let zoom_2d = EvaluatedZoomMotionState {
+            scale: 1.5,
+            focus: NormalizedPoint { x: 0.4, y: 0.6 },
+            progress: 1.0,
+            motion_type: ZoomMotionType::TwoD,
+            rotate_x: 0.0,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
+        let (im, it) = compute_inverse_camera_transform(
+            1920.0,
+            1080.0,
+            &appearance,
+            EvaluatedZoomState {
+                scale: zoom_2d.scale,
+                focus: zoom_2d.focus,
+            },
+            card,
+            1.25,
+        );
+        let h2d = compute_inverse_camera_homography(1920.0, 1080.0, &appearance, zoom_2d, card, 1.25);
+        assert_eq!(h2d[6], 0.0);
+        assert_eq!(h2d[7], 0.0);
+        assert_eq!(h2d[8], 1.0);
+        assert!((h2d[0] as f32 - im[0]).abs() < 1e-5);
+        assert!((h2d[1] as f32 - im[1]).abs() < 1e-5);
+        assert!((h2d[2] as f32 - it[0]).abs() < 1e-3);
+        assert!((h2d[3] as f32 - im[2]).abs() < 1e-5);
+        assert!((h2d[4] as f32 - im[3]).abs() < 1e-5);
+        assert!((h2d[5] as f32 - it[1]).abs() < 1e-3);
+
+        // 2. Legacy tilt_3d compatibility path keeps bottom row [0, 0, 1]
+        appearance.tilt_3d = true;
+        let (im_tilt, it_tilt) = compute_inverse_camera_transform(
+            1920.0,
+            1080.0,
+            &appearance,
+            EvaluatedZoomState {
+                scale: zoom_2d.scale,
+                focus: zoom_2d.focus,
+            },
+            card,
+            1.25,
+        );
+        let h_tilt = compute_inverse_camera_homography(1920.0, 1080.0, &appearance, zoom_2d, card, 1.25);
+        assert_eq!(h_tilt[6], 0.0);
+        assert_eq!(h_tilt[7], 0.0);
+        assert_eq!(h_tilt[8], 1.0);
+        assert!((h_tilt[0] as f32 - im_tilt[0]).abs() < 1e-5);
+        assert!((h_tilt[1] as f32 - im_tilt[1]).abs() < 1e-5);
+        assert!((h_tilt[2] as f32 - it_tilt[0]).abs() < 1e-3);
+
+        // 3. True 3D perspective path produces non-zero projective terms (h20 / h21)
+        let zoom_3d = EvaluatedZoomMotionState {
+            scale: 1.0,
+            focus: NormalizedPoint { x: 0.3, y: 0.4 },
+            progress: 1.0,
+            motion_type: ZoomMotionType::ThreeD,
+            rotate_x: 10.0,
+            rotate_y: -15.0,
+            rotate_z: 2.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
+        let h3d = compute_inverse_camera_homography(1920.0, 1080.0, &appearance, zoom_3d, card, 1.25);
+        assert!(h3d[6].abs() > 1e-7 || h3d[7].abs() > 1e-7);
     }
 }

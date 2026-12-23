@@ -930,4 +930,53 @@ mod tests {
             Some(WgcSessionEvent::Closed)
         );
     }
+
+    #[test]
+    #[ignore]
+    fn live_wgc_monitor_region_captures_non_black_frame() {
+        let displays = crate::capture::sources::list_displays();
+        let primary = displays
+            .iter()
+            .find(|d| d.is_primary)
+            .or_else(|| displays.first())
+            .expect("no display found");
+        let (handle, rect) = crate::capture::sources::find_monitor_handle(&primary.monitor_id)
+            .expect("monitor handle missing");
+        let mon_w = (rect.right - rect.left) as u32;
+        let mon_h = (rect.bottom - rect.top) as u32;
+        let crop = CropRect {
+            x: 100.min(mon_w.saturating_sub(320)),
+            y: 100.min(mon_h.saturating_sub(240)),
+            width: 1280.min(mon_w.saturating_sub(100)) & !1,
+            height: 720.min(mon_h.saturating_sub(100)) & !1,
+        };
+        let clock = Arc::new(RecordingClock::default());
+        clock.begin_recording().unwrap();
+        let mut handle = WgcSessionHandle::start(
+            WgcTarget::MonitorRegion { handle, crop },
+            clock.clone(),
+        )
+        .expect("WgcSessionHandle::start failed");
+
+        let frame = handle
+            .frame_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("timed out waiting for WGC region frame");
+        let non_zero_rgb = frame
+            .data
+            .chunks_exact(4)
+            .filter(|px| px[0] != 0 || px[1] != 0 || px[2] != 0)
+            .count();
+        let total_px = (frame.width as usize) * (frame.height as usize);
+        println!(
+            "live WGC MonitorRegion frame: {}x{}, bytes={}, non_zero_rgb={}/{}",
+            frame.width,
+            frame.height,
+            frame.data.len(),
+            non_zero_rgb,
+            total_px
+        );
+        handle.stop();
+        assert!(non_zero_rgb > 0, "captured MonitorRegion frame is completely black");
+    }
 }

@@ -49,15 +49,12 @@ export interface TimelineClip {
   sourceEnd: number;
 }
 
-export interface Marker {
-  id: string;
-  time: number;
-  label: string;
-}
-
 export type ZoomFocusMode = 'auto' | 'fixed';
 export type ZoomOrigin = 'automatic' | 'manual';
 export type ZoomEasing = 'spring' | 'cubic' | 'linear';
+export type ZoomMotionType = '2d' | '3d';
+export type Motion3DIntensity = 'subtle' | 'default' | 'strong';
+export type Motion3DTiltPreset = 'auto' | 'left' | 'right' | 'top' | 'bottom' | 'custom';
 
 export interface ZoomClip {
   id: string;
@@ -70,6 +67,14 @@ export interface ZoomClip {
   focus: NormalizedPoint;
   origin: ZoomOrigin;
   easing: ZoomEasing;
+  motionType?: ZoomMotionType;
+  intensity?: Motion3DIntensity;
+  tiltPreset?: Motion3DTiltPreset;
+  rotateX?: number;
+  rotateY?: number;
+  rotateZ?: number;
+  offsetX?: number;
+  offsetY?: number;
 }
 
 export type AspectRatioPreset = 'auto' | '16:9' | '9:16' | '1:1' | '4:3';
@@ -125,7 +130,7 @@ export interface AudioMixConfig {
   duckingEnabled: boolean;
 }
 
-export type ExportFormat = 'mp4_h264' | 'mp4_hevc' | 'm4a_audio';
+export type ExportFormat = 'mp4_h264' | 'mp4_hevc' | 'm4a_audio' | 'gif';
 export type ExportResolution = '1080p' | '2k' | '4k';
 
 export interface ExportConfig {
@@ -142,7 +147,6 @@ export interface ProjectSchema {
   updatedAt: string;
   sourceMedia: SourceMediaInfo;
   clips: TimelineClip[];
-  markers: Marker[];
   zooms: ZoomClip[];
   appearance: AppearanceConfig;
   cursor: CursorConfig;
@@ -217,7 +221,6 @@ export interface AudioDevicesResponse {
 
 export interface HotkeyStatus {
   toggleRecOk: boolean;
-  liveMarkerOk: boolean;
   conflicts: string[];
 }
 
@@ -248,7 +251,6 @@ export interface RecordingSummary {
   durationSec: number;
   pointerSampleCount: number;
   clickCount: number;
-  liveMarkerCount: number;
   stopReason: StopTrigger;
 }
 
@@ -289,7 +291,7 @@ export interface StartExportRequest {
   outputPath: string;
   width: number;
   height: number;
-  fps: 30 | 60;
+  fps: number;
   format: ExportFormat;
   totalFrames: number;
   clips: TimelineClip[];
@@ -323,7 +325,6 @@ export interface RecorderStateChangedPayload {
 export interface RecorderTickPayload {
   elapsedSec: number;
   clickCount: number;
-  markerCount: number;
 }
 
 export interface RecorderAudioLevelPayload {
@@ -335,11 +336,6 @@ export interface RecorderAudioAlertPayload {
   stream: 'mic' | 'system';
   status: 'reconnected' | 'lost';
   deviceName?: string;
-}
-
-export interface RecorderLiveMarkerAddedPayload {
-  marker: Marker;
-  totalCount: number;
 }
 
 export interface RecorderTargetWindowAlertPayload {
@@ -367,10 +363,8 @@ export interface AppEventMap {
   'recorder://tick': RecorderTickPayload;
   'recorder://audio-level': RecorderAudioLevelPayload;
   'recorder://audio-alert': RecorderAudioAlertPayload;
-  'recorder://live-marker-added': RecorderLiveMarkerAddedPayload;
   'recorder://target-window-alert': RecorderTargetWindowAlertPayload;
   'editor://open-project': EditorOpenProjectPayload;
-  'editor://shortcut-add-marker': void;
   'media://encoders-probed': HardwareEncoderReport;
   'export://progress': ExportProgressPayload;
 }

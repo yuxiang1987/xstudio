@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, Listener, Manager};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_M, VK_R,
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_R,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_HOTKEY, WM_QUIT, WM_USER,
@@ -23,11 +23,9 @@ use crate::commands::capture_cmd::{HotkeyStatus, RecordingManager};
 use crate::project::schema::StopTrigger;
 
 const HOTKEY_ID_TOGGLE_REC: i32 = 1;
-const HOTKEY_ID_LIVE_MARKER: i32 = 2;
 const HOTKEY_INIT_TIMEOUT: Duration = Duration::from_secs(2);
 const EDITOR_MAIN_LABEL: &str = "editor-main";
 const EVENT_HOTKEY_START: &str = "recorder://hotkey-start";
-const EVENT_EDITOR_ADD_MARKER: &str = "editor://shortcut-add-marker";
 const EVENT_DONE_CARD_CHANGED: &str = "recorder://done-card-changed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +33,6 @@ pub enum HotkeyAction {
     Ignore,
     StartRecording,
     StopRecording,
-    AddLiveMarker,
-    EmitEditorShortcutAddMarker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,16 +61,6 @@ pub fn evaluate_toggle_rec(ctx: HotkeyContext) -> HotkeyAction {
             }
         }
         RecorderPhase::Countdown | RecorderPhase::Stopped => HotkeyAction::Ignore,
-    }
-}
-
-/// `Ctrl + Alt + M` 作用域守卫纯逻辑：
-/// `phase == Recording` 时写入实时标记；`phase == Idle` 且 `editor-main` 激活聚焦时向编辑器发射打点事件。
-pub fn evaluate_live_marker(ctx: HotkeyContext) -> HotkeyAction {
-    match ctx.phase {
-        RecorderPhase::Recording => HotkeyAction::AddLiveMarker,
-        RecorderPhase::Idle if ctx.editor_active => HotkeyAction::EmitEditorShortcutAddMarker,
-        _ => HotkeyAction::Ignore,
     }
 }
 
@@ -118,7 +104,7 @@ pub struct HotkeyRegistryState {
 }
 
 impl HotkeyRegistryState {
-    /// 启动独立热键线程并注册 `Ctrl+Alt+R` / `Ctrl+Alt+M`。
+    /// 启动独立热键线程并注册 `Ctrl+Alt+R`。
     /// 即使热键被其他软件占用也不返回错误或阻塞应用启动。
     pub fn start(app: AppHandle) -> Self {
         // 使用零容量同步通道（对齐 mouse_hook.rs），确保超时 drop(init_rx) 后子线程 send 必失败并确定性注销退出。
@@ -139,25 +125,18 @@ impl HotkeyRegistryState {
                 let toggle_rec_ok =
                     unsafe { RegisterHotKey(None, HOTKEY_ID_TOGGLE_REC, mods, VK_R.0 as u32) }
                         .is_ok();
-                let live_marker_ok =
-                    unsafe { RegisterHotKey(None, HOTKEY_ID_LIVE_MARKER, mods, VK_M.0 as u32) }
-                        .is_ok();
 
                 let mut conflicts = Vec::new();
                 if !toggle_rec_ok {
                     conflicts.push("Ctrl+Alt+R".to_string());
                 }
-                if !live_marker_ok {
-                    conflicts.push("Ctrl+Alt+M".to_string());
-                }
 
                 let status = HotkeyStatus {
                     toggle_rec_ok,
-                    live_marker_ok,
                     conflicts,
                 };
 
-                if !toggle_rec_ok && !live_marker_ok {
+                if !toggle_rec_ok {
                     let _ = init_tx.send((None, status));
                     return;
                 }
@@ -166,12 +145,7 @@ impl HotkeyRegistryState {
                 let tid = unsafe { GetCurrentThreadId() };
                 if init_tx.send((Some(tid), status)).is_err() {
                     unsafe {
-                        if toggle_rec_ok {
-                            let _ = UnregisterHotKey(None, HOTKEY_ID_TOGGLE_REC);
-                        }
-                        if live_marker_ok {
-                            let _ = UnregisterHotKey(None, HOTKEY_ID_LIVE_MARKER);
-                        }
+                        let _ = UnregisterHotKey(None, HOTKEY_ID_TOGGLE_REC);
                     }
                     return;
                 }
@@ -180,20 +154,11 @@ impl HotkeyRegistryState {
                 // SAFETY: 阻塞泵取线程消息直至收到 WM_QUIT 或错误。
                 unsafe {
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-                        if msg.message == WM_HOTKEY {
-                            match msg.wParam.0 as i32 {
-                                HOTKEY_ID_TOGGLE_REC => dispatch_toggle_rec(&app_for_thread),
-                                HOTKEY_ID_LIVE_MARKER => dispatch_live_marker(&app_for_thread),
-                                _ => {}
-                            }
+                        if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID_TOGGLE_REC {
+                            dispatch_toggle_rec(&app_for_thread);
                         }
                     }
-                    if toggle_rec_ok {
-                        let _ = UnregisterHotKey(None, HOTKEY_ID_TOGGLE_REC);
-                    }
-                    if live_marker_ok {
-                        let _ = UnregisterHotKey(None, HOTKEY_ID_LIVE_MARKER);
-                    }
+                    let _ = UnregisterHotKey(None, HOTKEY_ID_TOGGLE_REC);
                 }
             });
 
@@ -206,8 +171,7 @@ impl HotkeyRegistryState {
                         None,
                         HotkeyStatus {
                             toggle_rec_ok: false,
-                            live_marker_ok: false,
-                            conflicts: vec!["Ctrl+Alt+R".to_string(), "Ctrl+Alt+M".to_string()],
+                            conflicts: vec!["Ctrl+Alt+R".to_string()],
                         },
                         None,
                     )
@@ -219,8 +183,7 @@ impl HotkeyRegistryState {
                     None,
                     HotkeyStatus {
                         toggle_rec_ok: false,
-                        live_marker_ok: false,
-                        conflicts: vec!["Ctrl+Alt+R".to_string(), "Ctrl+Alt+M".to_string()],
+                        conflicts: vec!["Ctrl+Alt+R".to_string()],
                     },
                     None,
                 )
@@ -324,20 +287,6 @@ fn dispatch_toggle_rec(app: &AppHandle) {
     }
 }
 
-fn dispatch_live_marker(app: &AppHandle) {
-    match evaluate_live_marker(build_context(app)) {
-        HotkeyAction::AddLiveMarker => {
-            if let Some(manager) = app.try_state::<RecordingManager>() {
-                let _ = manager.add_live_marker_internal(app, None);
-            }
-        }
-        HotkeyAction::EmitEditorShortcutAddMarker => {
-            let _ = app.emit_to(EDITOR_MAIN_LABEL, EVENT_EDITOR_ADD_MARKER, ());
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,33 +361,5 @@ mod tests {
                 HotkeyAction::Ignore
             );
         }
-    }
-
-    #[test]
-    fn live_marker_routes_by_phase_and_editor_focus() {
-        assert_eq!(
-            evaluate_live_marker(HotkeyContext {
-                phase: RecorderPhase::Recording,
-                ..idle_island_ctx()
-            }),
-            HotkeyAction::AddLiveMarker
-        );
-        assert_eq!(
-            evaluate_live_marker(HotkeyContext {
-                phase: RecorderPhase::Idle,
-                editor_active: true,
-                ..idle_island_ctx()
-            }),
-            HotkeyAction::EmitEditorShortcutAddMarker
-        );
-        assert_eq!(evaluate_live_marker(idle_island_ctx()), HotkeyAction::Ignore);
-        assert_eq!(
-            evaluate_live_marker(HotkeyContext {
-                phase: RecorderPhase::Paused,
-                editor_active: true,
-                ..idle_island_ctx()
-            }),
-            HotkeyAction::Ignore
-        );
     }
 }

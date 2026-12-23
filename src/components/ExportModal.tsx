@@ -11,13 +11,26 @@ import type {
   ProjectSchema,
 } from '../core/types';
 import type { ExportWorkerCommand, ExportWorkerEvent } from '../renderer/exportWorker';
-import { resolveExportDimensions } from '../core/canvasLayout';
+import {
+  resolveExportDimensions,
+  resolveGifExportDimensions,
+  type GifResolution,
+} from '../core/canvasLayout';
 import { ipcClient } from '../store/ipcClient';
+
+type ExportTargetType = 'mp4' | 'gif';
+type GifFps = 10 | 15 | 20 | 25;
 
 const RESOLUTION_LABELS: Record<ExportResolution, string> = {
   '1080p': '1080p',
   '2k': '2K QHD',
   '4k': '4K UHD',
+};
+
+const GIF_RESOLUTION_LABELS: Record<GifResolution, string> = {
+  '480p': '480p 轻量',
+  '720p': '720p 推荐',
+  '1080p': '1080p 高清',
 };
 
 export interface ExportModalProps {
@@ -51,16 +64,16 @@ export function ExportModal({
   onClose,
   onComplete,
 }: ExportModalProps) {
-  const hasAnyAudio = project.sourceMedia.hasSystemAudio || project.sourceMedia.hasMicAudio;
   const aspectRatio = project.appearance.aspectRatio;
-  const initialFormat: ExportFormat =
-    !hasAnyAudio && project.exportPreset.format === 'm4a_audio'
-      ? 'mp4_h264'
-      : project.exportPreset.format;
+  const initialMp4Codec: 'mp4_h264' | 'mp4_hevc' =
+    project.exportPreset.format === 'mp4_hevc' ? 'mp4_hevc' : 'mp4_h264';
 
-  const [format, setFormat] = useState<ExportFormat>(initialFormat);
+  const [targetType, setTargetType] = useState<ExportTargetType>('mp4');
+  const [mp4Codec, setMp4Codec] = useState<'mp4_h264' | 'mp4_hevc'>(initialMp4Codec);
   const [resolution, setResolution] = useState<ExportResolution>(project.exportPreset.resolution);
   const [fps, setFps] = useState<30 | 60>(project.exportPreset.fps);
+  const [gifResolution, setGifResolution] = useState<GifResolution>('720p');
+  const [gifFps, setGifFps] = useState<GifFps>(15);
   const [returnToRecorder, setReturnToRecorder] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [percent, setPercent] = useState(0);
@@ -71,18 +84,18 @@ export function ExportModal({
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
 
-  const isAudioOnly = format === 'm4a_audio';
+  const isGif = targetType === 'gif';
+  const format: ExportFormat = isGif ? 'gif' : mp4Codec;
   const hevcUnavailable =
     format === 'mp4_hevc' && probeReport !== null && probeReport.preferredHevc.trim() === '';
   const sourceDims = {
     width: project.sourceMedia.width,
     height: project.sourceMedia.height,
   };
-  const { width: exportWidth, height: exportHeight } = resolveExportDimensions(
-    resolution,
-    aspectRatio,
-    sourceDims,
-  );
+  const { width: exportWidth, height: exportHeight } = isGif
+    ? resolveGifExportDimensions(gifResolution, aspectRatio, sourceDims)
+    : resolveExportDimensions(resolution, aspectRatio, sourceDims);
+  const activeFps = isGif ? gifFps : fps;
 
   const exportIdRef = useRef<string | null>(null);
   const initialEncoderRef = useRef<string>('');
@@ -122,7 +135,9 @@ export function ExportModal({
       }
       setPercent(Math.round(event.payload.percent));
       setEncoderName(event.payload.activeEncoder);
+      const isGifProgress = event.payload.activeEncoder.startsWith('gif');
       const isSoftwareFallback =
+        !isGifProgress &&
         initialEncoderRef.current !== '' &&
         event.payload.activeEncoder !== initialEncoderRef.current &&
         (event.payload.activeEncoder === 'libx264' || event.payload.activeEncoder === 'libx265');
@@ -131,9 +146,15 @@ export function ExportModal({
           `硬件编码不可用，已自动切换为软件编码（${event.payload.activeEncoder}）`,
         );
       }
-      setStatusText(
-        `已编码 ${event.payload.encodedFrames} / ${event.payload.totalFrames} 帧 (${event.payload.speedFps.toFixed(1)} FPS)`,
-      );
+      if (event.payload.activeEncoder === 'gif (palettegen)') {
+        setStatusText('正在生成 GIF 256 色调色板...');
+      } else if (event.payload.activeEncoder === 'gif (paletteuse)') {
+        setStatusText('正在编码 GIF 动图...');
+      } else {
+        setStatusText(
+          `已编码 ${event.payload.encodedFrames} / ${event.payload.totalFrames} 帧 (${event.payload.speedFps.toFixed(1)} FPS)`,
+        );
+      }
     }).then((fn) => {
       if (!active) {
         fn();
@@ -201,13 +222,9 @@ export function ExportModal({
   }, [exporting, onClose]);
 
   const handleStartExport = async () => {
-    if (isAudioOnly && !hasAnyAudio) {
-      setErrorText('当前工程不包含系统音或麦克风音轨，无法导出仅音频 M4A');
-      return;
-    }
     setErrorText(null);
-    const ext = isAudioOnly ? 'm4a' : 'mp4';
-    const filterName = isAudioOnly ? 'M4A 音频' : 'MP4 视频';
+    const ext = isGif ? 'gif' : 'mp4';
+    const filterName = isGif ? 'GIF 动图' : 'MP4 视频';
     const outputPath = await save({
       defaultPath: `${project.title || 'export'}.${ext}`,
       filters: [{ name: filterName, extensions: [ext] }],
@@ -217,14 +234,14 @@ export function ExportModal({
     }
 
     const timelineMap = new TimelineMap(project.clips);
-    const totalFrames = isAudioOnly ? 0 : Math.max(1, Math.ceil(timelineMap.totalDuration * fps));
+    const totalFrames = Math.max(1, Math.ceil(timelineMap.totalDuration * activeFps));
     cancelledRef.current = false;
     initialEncoderRef.current = '';
     setExporting(true);
     setPercent(0);
     setEncoderName('');
     setFallbackNotice(null);
-    setStatusText(isAudioOnly ? '正在后台混音并导出 M4A 音频...' : '正在启动导出会话...');
+    setStatusText(isGif ? '正在启动 GIF 导出会话...' : '正在启动导出会话...');
 
     try {
       const session = await ipcClient.startExportSession({
@@ -232,7 +249,7 @@ export function ExportModal({
         outputPath,
         width: exportWidth,
         height: exportHeight,
-        fps,
+        fps: activeFps,
         format,
         totalFrames,
         clips: project.clips,
@@ -240,7 +257,7 @@ export function ExportModal({
         appearance: project.appearance,
         cursor: project.cursor,
         zooms: project.zooms,
-        useNativeGpu: !isAudioOnly,
+        useNativeGpu: true,
       });
 
       if (cancelledRef.current) {
@@ -252,7 +269,7 @@ export function ExportModal({
       initialEncoderRef.current = session.selectedEncoder;
       setEncoderName(session.selectedEncoder);
 
-      if (!isAudioOnly && session.frameStreamPort > 0) {
+      if (session.frameStreamPort > 0) {
         setStatusText('正在后台流式解码并渲染帧流...');
 
         await new Promise<void>((resolve, reject) => {
@@ -289,7 +306,7 @@ export function ExportModal({
             height: exportHeight,
             decodeWidth: session.decodeWidth,
             decodeHeight: session.decodeHeight,
-            fps,
+            fps: activeFps,
             totalFrames,
             project,
             pointerTrack,
@@ -303,8 +320,8 @@ export function ExportModal({
       }
 
       setStatusText(
-        isAudioOnly
-          ? '正在封装 M4A 音频...'
+        isGif
+          ? '正在合成帧流并生成 GIF 动图...'
           : session.frameStreamPort === 0
             ? '正在 GPU 加速合成并导出...'
             : '正在封装成片...',
@@ -336,66 +353,139 @@ export function ExportModal({
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="导出视频">
       <div className="modal-card">
-        <h2 className="modal-title">导出视频</h2>
+        <h2 className="modal-title">导出</h2>
 
-        <div className="modal-field">
-          <label htmlFor="export-format-select">格式</label>
-          <select
-            id="export-format-select"
-            className="recorder-select"
-            style={{ flex: '0 0 180px' }}
-            value={format}
-            disabled={exporting}
-            onChange={(e) => {
-              const next = e.target.value as ExportFormat;
-              setFormat(next);
-              setEncoderName('');
-              setErrorText(null);
-            }}
-          >
-            <option value="mp4_h264">MP4 · H.264</option>
-            <option value="mp4_hevc">MP4 · HEVC (hvc1)</option>
-            <option value="m4a_audio" disabled={!hasAnyAudio}>
-              {hasAnyAudio ? '仅音频 M4A (256kbps)' : '仅音频 M4A（无音轨）'}
-            </option>
-          </select>
+        <div className="modal-format-tabs" role="radiogroup" aria-label="选择导出格式">
+          {(
+            [
+              { id: 'mp4', label: 'MP4 视频' },
+              { id: 'gif', label: 'GIF 动图' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="radio"
+              aria-checked={targetType === item.id}
+              className="modal-format-tab"
+              data-active={targetType === item.id}
+              disabled={exporting}
+              onClick={() => {
+                setTargetType(item.id);
+                setEncoderName('');
+                setFallbackNotice(null);
+                setErrorText(null);
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
 
-        <div className="modal-field">
-          <label htmlFor="export-resolution-select">分辨率 ({aspectRatio})</label>
-          <select
-            id="export-resolution-select"
-            className="recorder-select"
-            style={{ flex: '0 0 180px' }}
-            value={resolution}
-            disabled={exporting || isAudioOnly}
-            onChange={(e) => setResolution(e.target.value as ExportResolution)}
-          >
-            {(['1080p', '2k', '4k'] as const).map((res) => {
-              const { width, height } = resolveExportDimensions(res, aspectRatio, sourceDims);
-              return (
-                <option key={res} value={res}>
-                  {width} × {height} ({RESOLUTION_LABELS[res]})
-                </option>
-              );
-            })}
-          </select>
-        </div>
+        {targetType === 'mp4' ? (
+          <>
+            <div className="modal-field">
+              <label htmlFor="export-codec-select">视频编码</label>
+              <select
+                id="export-codec-select"
+                className="recorder-select"
+                style={{ flex: '0 0 180px' }}
+                value={mp4Codec}
+                disabled={exporting}
+                onChange={(e) => {
+                  setMp4Codec(e.target.value as 'mp4_h264' | 'mp4_hevc');
+                  setEncoderName('');
+                  setErrorText(null);
+                }}
+              >
+                <option value="mp4_h264">H.264 (兼容性最佳)</option>
+                <option value="mp4_hevc">HEVC (hvc1)</option>
+              </select>
+            </div>
 
-        <div className="modal-field">
-          <label htmlFor="export-fps-select">帧率</label>
-          <select
-            id="export-fps-select"
-            className="recorder-select"
-            style={{ flex: '0 0 180px' }}
-            value={fps}
-            disabled={exporting || isAudioOnly}
-            onChange={(e) => setFps(Number(e.target.value) === 30 ? 30 : 60)}
-          >
-            <option value={60}>60 FPS</option>
-            <option value={30}>30 FPS</option>
-          </select>
-        </div>
+            <div className="modal-field">
+              <label htmlFor="export-resolution-select">分辨率 ({aspectRatio})</label>
+              <select
+                id="export-resolution-select"
+                className="recorder-select"
+                style={{ flex: '0 0 180px' }}
+                value={resolution}
+                disabled={exporting}
+                onChange={(e) => setResolution(e.target.value as ExportResolution)}
+              >
+                {(['1080p', '2k', '4k'] as const).map((res) => {
+                  const { width, height } = resolveExportDimensions(res, aspectRatio, sourceDims);
+                  return (
+                    <option key={res} value={res}>
+                      {width} × {height} ({RESOLUTION_LABELS[res]})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="modal-field">
+              <label htmlFor="export-fps-select">帧率</label>
+              <select
+                id="export-fps-select"
+                className="recorder-select"
+                style={{ flex: '0 0 180px' }}
+                value={fps}
+                disabled={exporting}
+                onChange={(e) => setFps(Number(e.target.value) === 30 ? 30 : 60)}
+              >
+                <option value={60}>60 FPS</option>
+                <option value={30}>30 FPS</option>
+              </select>
+            </div>
+          </>
+        ) : null}
+
+        {targetType === 'gif' ? (
+          <>
+            <div className="modal-field">
+              <label htmlFor="export-gif-resolution-select">尺寸 ({aspectRatio})</label>
+              <select
+                id="export-gif-resolution-select"
+                className="recorder-select"
+                style={{ flex: '0 0 180px' }}
+                value={gifResolution}
+                disabled={exporting}
+                onChange={(e) => setGifResolution(e.target.value as GifResolution)}
+              >
+                {(['480p', '720p', '1080p'] as const).map((res) => {
+                  const { width, height } = resolveGifExportDimensions(
+                    res,
+                    aspectRatio,
+                    sourceDims,
+                  );
+                  return (
+                    <option key={res} value={res}>
+                      {width} × {height} ({GIF_RESOLUTION_LABELS[res]})
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="modal-field">
+              <label htmlFor="export-gif-fps-select">帧率</label>
+              <select
+                id="export-gif-fps-select"
+                className="recorder-select"
+                style={{ flex: '0 0 180px' }}
+                value={gifFps}
+                disabled={exporting}
+                onChange={(e) => setGifFps(Number(e.target.value) as GifFps)}
+              >
+                <option value={10}>10 FPS (体积最小)</option>
+                <option value={15}>15 FPS (推荐)</option>
+                <option value={20}>20 FPS (较流畅)</option>
+                <option value={25}>25 FPS (最流畅)</option>
+              </select>
+            </div>
+          </>
+        ) : null}
 
         <div className="modal-field">
           <label htmlFor="export-return-recorder">导出完成后返回录制</label>
@@ -413,15 +503,15 @@ export function ExportModal({
           <span className="font-mono" style={{ fontSize: 11, textAlign: 'right' }}>
             {encoderName
               ? encoderName
-              : probeReport
-                ? isAudioOnly
-                  ? 'aac (256kbps)'
-                  : format === 'mp4_hevc'
+              : isGif
+                ? 'gif (palettegen · 无限循环)'
+                : probeReport
+                  ? format === 'mp4_hevc'
                     ? probeReport.preferredHevc || '未检测到 HEVC 编码器'
                     : probeReport.preferredH264 || '未检测到 H.264 编码器'
-                : probeError
-                  ? '探测失败'
-                  : '正在探测硬件编码器...'}
+                  : probeError
+                    ? '探测失败'
+                    : '正在探测硬件编码器...'}
           </span>
         </div>
 
@@ -454,7 +544,7 @@ export function ExportModal({
               <button
                 type="button"
                 className="recorder-btn-primary"
-                disabled={hevcUnavailable || (isAudioOnly && !hasAnyAudio)}
+                disabled={hevcUnavailable}
                 onClick={() => void handleStartExport()}
               >
                 开始导出

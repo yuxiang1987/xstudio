@@ -1,8 +1,8 @@
 {
   "project": "XStudio",
-  "version": "1.0.0",
-  "updatedAt": "2026-12-20T13:18:31+08:00",
-  "currentPhaseId": "P8",
+  "version": "1.2.0-dev",
+  "updatedAt": "2026-12-21T22:05:55+08:00",
+  "currentPhaseId": "P9",
   "phases": [
     {
       "id": "P0",
@@ -127,6 +127,21 @@
       ],
       "exitGate": "新增的画布外观能力（背景显示开关、背景边距调节、视频区域内边框颜色与粗细）通过前后端单测与真机预览/导出核验，且旧版 project.xsc 工程零破坏兼容。",
       "acceptedAt": "2026-12-20T13:18:31+08:00 (product-design-director: P8 全部 4 项 V1.1 体验与品牌升级任务均已核销，中英文美化 README 与原生 SVG 资产审计 0 问题，同意发布 KinoCap v1.1.0 稳定版。)"
+    },
+    {
+      "id": "P9",
+      "name": "V1.2 FocuSee 2D/3D 空间运镜升级期",
+      "category": "added",
+      "schedule": "V1.2 运镜专项迭代",
+      "durationDays": 3,
+      "status": "accepted",
+      "signOffDirectors": [
+        "frontend-editor-director",
+        "technical-director",
+        "product-design-director"
+      ],
+      "exitGate": "下线打点功能无回归；2D/3D 运镜片段统一缩放轨与 FocuSee 风格检查器全量落地；WebGL2 实时预览与 wgpu 原生 GPU 离线导出共享 3x3 逆单应性矩阵且 4 角点透视偏差 <= 1.5px；前后端全量单测与类型检查通过。",
+      "acceptedAt": "2026-12-21T22:05:55+08:00"
     }
   ],
   "tasks": [
@@ -815,6 +830,103 @@
       "status": "verified",
       "evidence": "[frontend-editor-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人确认 8 款矢量光标、6 款点击动效、主题持久化修复与灵动岛首启全屏细线框全部验收通过，批准发布首个稳定版。",
       "completedAt": "2026-12-20T13:18:31+08:00"
+    },
+    {
+      "id": "P9-T0",
+      "phaseId": "P9",
+      "title": "下线录制与编辑器实时打点（Marker）功能并补全 2D/3D 运镜 PRD/TDD 规格文档",
+      "summary": "移除后端 add_live_marker 命令、Ctrl+Alt+M 热键与 Marker 字段（serde 自动兼容忽略旧工程 markers），移除前端录制岛打点按钮、编辑器标记轨、侧栏标记页与 M 快捷键；同步在 docs/PRD.md 与 docs/TDD.md 补充 FocuSee 对标 2D/3D 空间运镜规格、3x3 逆单应性矩阵推导、双端渲染管线与四阶段实施计划。",
+      "assignee": "timeline-workbench-engineer",
+      "reviewer": "product-design-director",
+      "dependsOn": [
+        "P8-T4"
+      ],
+      "criticalPath": true,
+      "specRefs": [
+        "docs/PRD.md:208-217, 369-370",
+        "docs/TDD.md:525-557, 774-802, 868-883, 971-980"
+      ],
+      "status": "verified",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-21T21:00:00+08:00] 打点功能前后端彻底清理并补充 2D/3D 运镜 PRD/TDD 规格；实测 bun run typecheck (exit 0)、bun test (76 pass, 0 fail across 12 files)、cargo test --lib -- --skip media_qa --skip dpi_stealth (100 passed, 0 failed)。",
+      "completedAt": "2026-12-21T21:00:00+08:00"
+    },
+    {
+      "id": "P9-T1",
+      "phaseId": "P9",
+      "title": "Phase 1：扩展 ZoomClip 2D/3D 数据模型并实现前后端同源 3x3 逆单应性矩阵数学层",
+      "summary": "在 src/core/types.ts 与 src-tauri/src/project/schema.rs 扩展 ZoomMotionType、Motion3DIntensity、Motion3DTiltPreset 及 rotateX/Y/Z、offsetX/Y 字段（均带 #[serde(default)] 兼容旧工程）；在 zoomInterpolator.ts 与 scene_eval.rs 实现完全一致的 3D 角度求值与 3x3 逆单应性矩阵 H^-1，并补齐双端单元测试。",
+      "assignee": "canvas-motion-engineer",
+      "reviewer": "technical-director",
+      "dependsOn": [
+        "P9-T0"
+      ],
+      "criticalPath": true,
+      "specRefs": [
+        "docs/TDD.md:525-557",
+        "docs/TDD.md:774-802"
+      ],
+      "status": "verified",
+      "completedAt": "2026-12-21T21:13:14+08:00",
+      "evidence": "[technical-director 验收通过 @ 2026-12-21T21:13:14+08:00] bun run typecheck (exit 0); bun test (81 pass, 0 fail across 13 files); cargo check --manifest-path src-tauri/Cargo.toml (exit 0); cargo test --manifest-path src-tauri/Cargo.toml --lib -- --skip media_qa --skip dpi_stealth (103 passed, 0 failed); technical-director review passed"
+    },
+    {
+      "id": "P9-T2",
+      "phaseId": "P9",
+      "title": "Phase 2：升级后端 wgpu 离线导出着色器支持 3x3 逆单应性真 3D 透视与 fwidth 抗锯齿",
+      "summary": "将 src-tauri/src/media/gpu_compositor.rs 的 SceneUniforms 与 composite.wgsl 从 2x2 逆仿射矩阵升级为 3x3 逆单应性矩阵（inv_h0/inv_h1/inv_h2），在片元着色器引入透视除法与屏幕空间导数抗锯齿 fwidth(p)，保持 2D 导出零回归且 3D 透视圆角、标题栏、阴影与矢量光标边缘锐利。",
+      "assignee": "audio-media-engineer",
+      "reviewer": "technical-director",
+      "dependsOn": [
+        "P9-T1"
+      ],
+      "criticalPath": true,
+      "specRefs": [
+        "docs/TDD.md:868-875",
+        "docs/PRD.md:370"
+      ],
+      "status": "verified",
+      "completedAt": "2026-12-21T21:36:54+08:00",
+      "evidence": "[technical-director 验收通过 @ 2026-12-21T21:36:54+08:00] cargo check exit 0; cargo test --lib -- --skip media_qa --skip dpi_stealth 107 passed 0 failed 1 ignored; technical-director 独立审查通过（SceneUniforms 14x16=224B 16-byte 对齐，composite.wgsl 均匀控制流顶层计算 hw/p/fwidth(p) AA，2D 退化、scale=1.0/1.8 真 3D 透视四角点投影边界及 hw<=1e-4 截止保护测试全绿）"
+    },
+    {
+      "id": "P9-T3",
+      "phaseId": "P9",
+      "title": "Phase 3：落地前端离屏 WebGL2 3D 透视翘曲器实现 60 FPS 同源真 3D 实时预览",
+      "summary": "新增 src/renderer/perspectiveRenderer.ts 单例离屏 WebGL2 单 pass 透视翘曲器，在 compositeRenderer.ts 中按 isPerspective 自动分流：2D 走零开销 Canvas2D 直绘，3D 将未变换卡片层经同源 3x3 逆单应性矩阵投射至背景层之上，并在无 WebGL2 单测环境安全降级。",
+      "assignee": "canvas-motion-engineer",
+      "reviewer": "frontend-editor-director",
+      "dependsOn": [
+        "P9-T1"
+      ],
+      "criticalPath": true,
+      "specRefs": [
+        "docs/TDD.md:876-882",
+        "docs/PRD.md:370"
+      ],
+      "status": "verified",
+      "completedAt": "2026-12-21T21:46:26+08:00",
+      "evidence": "[frontend-editor-director 验收通过 @ 2026-12-21T21:46:26+08:00] 新增单例离屏 WebGL2 单 pass 透视翘曲器 src/renderer/perspectiveRenderer.ts 并接入 compositeRenderer.ts 与 EditorMainWindow.tsx；bun run typecheck (exit 0), bun test (87 pass / 0 fail, 944 expects across 14 files), bun run build (exit 0, 66 modules, 970ms)；frontend-editor-director 独立只读收口通过。"
+    },
+    {
+      "id": "P9-T4",
+      "phaseId": "P9",
+      "title": "Phase 4：复刻 FocuSee 风格 2D/3D 运镜属性面板与时间轴徽标交互并完成全量回归验收",
+      "summary": "移除冗余全局 tilt3D 开关；在 TimelinePanel 区分 2D/3D 缩放块徽标与配色；在 InspectorPanel 实现单段 2D/3D 一键互转、1.00x-4.00x 倍率、4 档过渡速度、3 档 3D 强度、6 种倾角预设、手动 X/Y 偏移与三轴角度滑杆，以及全片默认运镜风格与批量切换，跑通全量前后端检查与实测验收。",
+      "assignee": "timeline-workbench-engineer",
+      "reviewer": "product-design-director",
+      "dependsOn": [
+        "P9-T2",
+        "P9-T3"
+      ],
+      "criticalPath": true,
+      "specRefs": [
+        "docs/PRD.md:208-217",
+        "docs/PRD.md:369-370",
+        "docs/TDD.md:971-980"
+      ],
+      "status": "verified",
+      "completedAt": "2026-12-21T22:05:55+08:00",
+      "evidence": "[product-design-director 验收通过 @ 2026-12-21T22:05:55+08:00] bun run typecheck exit 0; bun test exit 0 (91 pass, 0 fail, 976 expects across 14 files); bun run build exit 0 (66 modules, 978ms); cargo check exit 0; cargo test --lib -- --skip media_qa --skip dpi_stealth exit 0 (107 passed, 0 failed, 1 ignored); product-design-director 只读审查签发评审通过"
     }
   ]
 }

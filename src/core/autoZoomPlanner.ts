@@ -8,6 +8,7 @@ import type {
   TimelineClip,
   ZoomClip,
   ZoomEasing,
+  ZoomMotionType,
 } from './types';
 
 export interface AutoZoomPlannerOptions {
@@ -18,9 +19,10 @@ export interface AutoZoomPlannerOptions {
   clickGroupGap?: number;
   safeInset?: number;
   easing?: ZoomEasing;
+  motionType?: ZoomMotionType;
 }
 
-export const DEFAULT_AUTO_ZOOM_OPTIONS: Required<AutoZoomPlannerOptions> = {
+export const DEFAULT_AUTO_ZOOM_OPTIONS: Required<Omit<AutoZoomPlannerOptions, 'motionType'>> = {
   zoomScale: 1.6,
   enterDuration: 0.7,
   holdDuration: 0.9,
@@ -128,10 +130,11 @@ export function planAutoZooms(
     return [];
   }
 
-  const config: Required<AutoZoomPlannerOptions> = {
+  const config: Required<Omit<AutoZoomPlannerOptions, 'motionType'>> = {
     ...DEFAULT_AUTO_ZOOM_OPTIONS,
     ...options,
   };
+  const motionType: ZoomMotionType = options.motionType ?? '2d';
 
   const sortedEvents = [...pointerTrackFile.events].sort((a, b) => a.time - b.time);
   const maxSegmentSourceEnd = segments.reduce(
@@ -319,6 +322,18 @@ export function planAutoZooms(
         focus,
         origin: 'automatic',
         easing: config.easing,
+        motionType,
+        ...(motionType === '3d'
+          ? {
+              intensity: 'default' as const,
+              tiltPreset: 'auto' as const,
+              rotateX: 0,
+              rotateY: 0,
+              rotateZ: 0,
+              offsetX: 0,
+              offsetY: 0,
+            }
+          : {}),
       });
     }
   }

@@ -11,7 +11,12 @@ import {
   rippleDeleteClip,
   splitClipAt,
 } from '../core/timelineOps';
-import type { Marker, PointerTrackFile, ProjectAssetUrls, ProjectSchema } from '../core/types';
+import type {
+  PointerTrackFile,
+  ProjectAssetUrls,
+  ProjectSchema,
+  ZoomMotionType,
+} from '../core/types';
 
 export type TimelineTool = 'select' | 'razor';
 export type ThemeMode = 'light' | 'dark';
@@ -20,7 +25,6 @@ export type PreviewQuality = 'smooth' | 'original';
 export type SelectionTarget =
   | { kind: 'clip'; id: string }
   | { kind: 'zoom'; id: string }
-  | { kind: 'marker'; id: string }
   | null;
 
 export interface ToastMessage {
@@ -42,6 +46,7 @@ export interface EditorState {
   isExportOpen: boolean;
   theme: ThemeMode;
   previewQuality: PreviewQuality;
+  defaultZoomMotionType: ZoomMotionType;
   canUndo: boolean;
   canRedo: boolean;
   toast: ToastMessage | null;
@@ -70,6 +75,7 @@ let state: EditorState = {
   isExportOpen: false,
   theme: getStoredTheme(),
   previewQuality: 'original',
+  defaultZoomMotionType: '2d',
   canUndo: false,
   canRedo: false,
   toast: null,
@@ -219,6 +225,12 @@ export function setPreviewQuality(previewQuality: PreviewQuality): void {
   }
 }
 
+export function setDefaultZoomMotionType(defaultZoomMotionType: ZoomMotionType): void {
+  if (defaultZoomMotionType !== state.defaultZoomMotionType) {
+    setState({ defaultZoomMotionType });
+  }
+}
+
 export function beginProjectTransaction(): void {
   if (!state.project) {
     return;
@@ -284,80 +296,6 @@ export function splitClipAction(clipId: string, outputSplitTime: number): Projec
   return result.project;
 }
 
-export function addMarkerAction(outputTime: number, label?: string): ProjectSchema | null {
-  if (!state.project) {
-    return null;
-  }
-  const time = Math.max(0, Math.round(outputTime * 1000) / 1000);
-  const nextIndex = state.project.markers.length + 1;
-  const marker: Marker = {
-    id: `marker-${Date.now()}-${nextIndex}`,
-    time,
-    label: label?.trim() || `标记 #${nextIndex}`,
-  };
-  const nextMarkers = [...state.project.markers, marker].sort((a, b) => a.time - b.time);
-  const next: ProjectSchema = {
-    ...state.project,
-    markers: nextMarkers,
-  };
-  history.pushStep(state.project);
-  setState({
-    project: next,
-    selection: { kind: 'marker', id: marker.id },
-    inspectorRoute: state.inspectorRoute.kind === 'zoomClip' ? { kind: 'overview' } : state.inspectorRoute,
-    ...syncHistoryFlags(),
-  });
-  return next;
-}
-
-export function renameMarkerAction(markerId: string, label: string): ProjectSchema | null {
-  if (!state.project) {
-    return null;
-  }
-  const trimmed = label.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const existing = state.project.markers.find((m) => m.id === markerId);
-  if (!existing || existing.label === trimmed) {
-    return null;
-  }
-  const next: ProjectSchema = {
-    ...state.project,
-    markers: state.project.markers.map((m) => (m.id === markerId ? { ...m, label: trimmed } : m)),
-  };
-  history.pushStep(state.project);
-  setState({
-    project: next,
-    ...syncHistoryFlags(),
-  });
-  return next;
-}
-
-export function removeMarkerAction(markerId: string): ProjectSchema | null {
-  if (!state.project) {
-    return null;
-  }
-  const nextMarkers = state.project.markers.filter((m) => m.id !== markerId);
-  if (nextMarkers.length === state.project.markers.length) {
-    return null;
-  }
-  const next: ProjectSchema = {
-    ...state.project,
-    markers: nextMarkers,
-  };
-  history.pushStep(state.project);
-  setState({
-    project: next,
-    selection:
-      state.selection?.kind === 'marker' && state.selection.id === markerId
-        ? null
-        : state.selection,
-    ...syncHistoryFlags(),
-  });
-  return next;
-}
-
 export function removeZoomByIdAction(zoomId: string): ProjectSchema | null {
   if (!state.project) {
     return null;
@@ -384,10 +322,6 @@ export function deleteSelectedAction(): ProjectSchema | null {
   const { project, selection } = state;
   if (!project || !selection) {
     return null;
-  }
-
-  if (selection.kind === 'marker') {
-    return removeMarkerAction(selection.id);
   }
 
   if (selection.kind === 'zoom') {
@@ -421,7 +355,12 @@ export function addZoomAction(outputTime: number): ProjectSchema | null {
   if (!state.project) {
     return null;
   }
-  const result = addManualZoomClip(state.project, outputTime);
+  const result = addManualZoomClip(
+    state.project,
+    outputTime,
+    undefined,
+    state.defaultZoomMotionType,
+  );
   if (!result.ok) {
     if (result.reason === 'inside_existing' && result.existingZoomId) {
       setState({
@@ -447,10 +386,7 @@ function sanitizeSelection(project: ProjectSchema, selection: SelectionTarget): 
   if (selection.kind === 'clip') {
     return project.clips.some((c) => c.id === selection.id) ? selection : null;
   }
-  if (selection.kind === 'zoom') {
-    return project.zooms.some((z) => z.id === selection.id) ? selection : null;
-  }
-  return project.markers.some((m) => m.id === selection.id) ? selection : null;
+  return project.zooms.some((z) => z.id === selection.id) ? selection : null;
 }
 
 export function undoAction(): ProjectSchema | null {

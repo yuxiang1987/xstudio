@@ -28,7 +28,7 @@ export type ExportWorkerCommand =
       height: number;
       decodeWidth: number;
       decodeHeight: number;
-      fps: 30 | 60;
+      fps: number;
       totalFrames: number;
       project: ProjectSchema;
       pointerTrack: PointerTrackFile | null;

@@ -838,7 +838,6 @@ fn qa_export_containers_codecs_resolutions_m4a_and_save_raw() {
             source_start: 0.0,
             source_end: 1.0,
         }],
-        markers: vec![],
         zooms: vec![],
         appearance: AppearanceConfig {
             background_id: BackgroundPresetId::Ocean,
@@ -1478,7 +1477,6 @@ fn qa_ac4d2_2k60_10s_hw_fallback_and_cancel_cleanup() {
         duration_sec: 1.0,
         has_system_audio: false,
         has_mic_audio: false,
-        markers: Vec::new(),
     });
     let project_file = proj_dir.join(PROJECT_FILE_NAME);
     save_project_atomic(&project_file, &project).unwrap();

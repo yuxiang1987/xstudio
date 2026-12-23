@@ -2,7 +2,8 @@
 // Zero DOM, zero React, and zero @tauri-apps/* dependencies.
 // Aligns with docs/TDD.md section 7.3 and docs/PRD.md section 4.4.
 
-import type { Marker, ProjectSchema, TimelineClip, ZoomClip } from './types';
+import type { ProjectSchema, TimelineClip, ZoomClip, ZoomMotionType } from './types';
+import { MAX_ZOOM_TRANSITION_RATIO } from './zoomInterpolator';
 
 export const MIN_CLIP_DURATION = 0.6;
 export const MIN_ZOOM_DURATION = 0.6;
@@ -10,6 +11,87 @@ export const DEFAULT_MANUAL_ZOOM_DURATION = 2.8;
 export const DEFAULT_MANUAL_ZOOM_SCALE = 1.6;
 export const DEFAULT_SNAP_THRESHOLD_PX = 8;
 const TIMELINE_EPSILON = 1e-6;
+
+export type ZoomSpeedPresetId = 'slow' | 'medium' | 'fast' | 'veryFast';
+
+export interface ZoomSpeedPreset {
+  id: ZoomSpeedPresetId;
+  label: string;
+  durationSec: number;
+}
+
+export const ZOOM_SPEED_PRESETS: readonly ZoomSpeedPreset[] = [
+  { id: 'slow', label: '慢', durationSec: 1.1 },
+  { id: 'medium', label: '中', durationSec: 0.7 },
+  { id: 'fast', label: '快', durationSec: 0.45 },
+  { id: 'veryFast', label: '极快', durationSec: 0.25 },
+] as const;
+
+export function computeClampedTransitionDuration(
+  zoom: Pick<ZoomClip, 'startTime' | 'endTime'>,
+  presetSec: number,
+): number {
+  const duration = Math.max(0, zoom.endTime - zoom.startTime);
+  const maxPhase = Number((duration * MAX_ZOOM_TRANSITION_RATIO).toFixed(2));
+  return Math.min(Math.max(0, presetSec), maxPhase);
+}
+
+export function buildZoomMotionSwitchPatch(
+  zoom: ZoomClip,
+  nextType: ZoomMotionType,
+): Partial<ZoomClip> {
+  if (nextType === '3d') {
+    return {
+      motionType: '3d',
+      intensity: zoom.intensity ?? 'default',
+      tiltPreset: zoom.tiltPreset ?? 'auto',
+      rotateX: zoom.rotateX ?? 0,
+      rotateY: zoom.rotateY ?? 0,
+      rotateZ: zoom.rotateZ ?? 0,
+      offsetX: zoom.offsetX ?? 0,
+      offsetY: zoom.offsetY ?? 0,
+    };
+  }
+  return {
+    motionType: '2d',
+  };
+}
+
+export function convertAllZoomsMotionType(
+  project: ProjectSchema,
+  nextType: ZoomMotionType,
+): ProjectSchema {
+  if (project.zooms.length === 0) {
+    return project;
+  }
+  let changed = false;
+  const nextZooms = project.zooms.map((zoom) => {
+    const currentType: ZoomMotionType = zoom.motionType ?? '2d';
+    const patch = buildZoomMotionSwitchPatch(zoom, nextType);
+    if (
+      currentType === nextType &&
+      (nextType === '2d' ||
+        (zoom.intensity !== undefined &&
+          zoom.tiltPreset !== undefined &&
+          zoom.rotateX !== undefined &&
+          zoom.rotateY !== undefined &&
+          zoom.rotateZ !== undefined &&
+          zoom.offsetX !== undefined &&
+          zoom.offsetY !== undefined))
+    ) {
+      return zoom;
+    }
+    changed = true;
+    return { ...zoom, ...patch };
+  });
+  if (!changed) {
+    return project;
+  }
+  return {
+    ...project,
+    zooms: nextZooms,
+  };
+}
 
 export interface TimelineSegment {
   clipId: string;
@@ -273,21 +355,6 @@ export function rippleDeleteClip(
 
   const nextClips = project.clips.filter((_, idx) => idx !== segment.clipIndex);
 
-  const nextMarkers: Marker[] = [];
-  for (const marker of project.markers) {
-    if (marker.time > delStart + TIMELINE_EPSILON && marker.time < delEnd - TIMELINE_EPSILON) {
-      continue;
-    }
-    if (marker.time >= delEnd - TIMELINE_EPSILON) {
-      nextMarkers.push({
-        ...marker,
-        time: roundTime(Math.max(0, marker.time - delta)),
-      });
-    } else {
-      nextMarkers.push({ ...marker });
-    }
-  }
-
   const nextZooms: ZoomClip[] = [];
   for (const zoom of project.zooms) {
     if (zoom.endTime <= delStart + TIMELINE_EPSILON) {
@@ -331,7 +398,6 @@ export function rippleDeleteClip(
     project: {
       ...project,
       clips: nextClips,
-      markers: nextMarkers,
       zooms: nextZooms,
     },
     deletedDuration: delta,
@@ -343,6 +409,7 @@ export function addManualZoomClip(
   project: ProjectSchema,
   outputTime: number,
   newZoomId?: string,
+  motionType: ZoomMotionType = '2d',
 ): AddZoomResult {
   const map = new TimelineMap(project.clips);
   const startTime = roundTime(clamp(outputTime, 0, map.totalDuration));
@@ -386,6 +453,18 @@ export function addManualZoomClip(
     focus: { x: 0.5, y: 0.5 },
     origin: 'manual',
     easing: 'spring',
+    motionType,
+    ...(motionType === '3d'
+      ? {
+          intensity: 'default' as const,
+          tiltPreset: 'auto' as const,
+          rotateX: 0,
+          rotateY: 0,
+          rotateZ: 0,
+          offsetX: 0,
+          offsetY: 0,
+        }
+      : {}),
   };
 
   const nextZooms = [...project.zooms, zoom].sort((a, b) => a.startTime - b.startTime);

@@ -524,24 +524,35 @@ export interface Marker {
 export type ZoomFocusMode = 'auto' | 'fixed';
 export type ZoomOrigin = 'automatic' | 'manual';
 export type ZoomEasing = 'spring' | 'cubic' | 'linear';
+export type ZoomMotionType = '2d' | '3d';
+export type Motion3DIntensity = 'subtle' | 'default' | 'strong';
+export type Motion3DTiltPreset = 'auto' | 'left' | 'right' | 'top' | 'bottom' | 'custom';
 
 /**
- * 运镜缩放块
+ * 运镜缩放块（统一承载 2D 平面缩放与 3D 空间运镜）
  * [startTime, endTime] 直接定义为时间线上的完整视觉起止边界（包含推近、停留与拉远回归全过程）。
  * 单块最短允许时长为 0.60s（手动新增默认跨度 2.80s）；
  * 渲染解算时推近与拉远时长动态钳制为 min(enterOrExitDuration, (endTime - startTime) * 0.45)。
  */
 export interface ZoomClip {
   id: string;
-  startTime: number;     // 输出时间轴上的完整缩放块起始秒数（推近起点）
-  endTime: number;       // 输出时间轴上的完整缩放块结束秒数（拉远回归终点，endTime - startTime >= 0.60）
-  enterDuration: number; // 期望推近过渡时长（默认 0.70s）
-  exitDuration: number;  // 期望拉远回归时长（默认 0.70s）
-  scale: number;         // 放大倍率 [1.15, 2.50]，默认 1.60
-  mode: ZoomFocusMode;   // 'auto' 跟随平滑光标，'fixed' 锁定 focus 坐标
+  startTime: number;               // 输出时间轴上的完整缩放块起始秒数（推近起点）
+  endTime: number;                 // 输出时间轴上的完整缩放块结束秒数（拉远回归终点，endTime - startTime >= 0.60）
+  enterDuration: number;           // 期望推近过渡时长（慢 1.10s / 中 0.70s / 快 0.45s / 极快 0.25s）
+  exitDuration: number;            // 期望拉远回归时长（同上）
+  scale: number;                   // 放大倍率 [1.00, 4.00]，默认 1.60（1.00 支持纯 3D 透视）
+  mode: ZoomFocusMode;             // 'auto' 跟随平滑光标，'fixed' 锁定 focus 坐标并开放手动偏移
   focus: NormalizedPoint;
   origin: ZoomOrigin;
   easing: ZoomEasing;
+  motionType?: ZoomMotionType;     // '2d'（默认）或 '3d'
+  intensity?: Motion3DIntensity;   // 'subtle' (±7°) | 'default' (±13°) | 'strong' (±20°)
+  tiltPreset?: Motion3DTiltPreset; // 'auto' | 'left' | 'right' | 'top' | 'bottom' | 'custom'
+  rotateX?: number;                // 自定义俯仰角 [-25, 25] 度
+  rotateY?: number;                // 自定义偏航角 [-25, 25] 度
+  rotateZ?: number;                // 自定义滚转角 [-15, 15] 度
+  offsetX?: number;                // 手动空间 X 偏移 [-0.35, 0.35]（画布宽占比）
+  offsetY?: number;                // 手动空间 Y 偏移 [-0.35, 0.35]（画布高占比）
 }
 
 export type AspectRatioPreset = '16:9' | '9:16' | '1:1' | '4:3';
@@ -766,6 +777,26 @@ pub struct AppError {
    - **输出为统一完整区间 `ZoomClip`**：在产出给 `ProjectSchema.zooms` 时，将内部停留结束时间加上实际退出回归时长转换为时间线上的**完整起止边界** `[startTime, endTime]`（即 `endTime = holdEndTime + actualExitDuration`），确保时间线 UI 缩放块左右边缘与画面开始推近、完全回到 `1.00x` 的视觉边界 100% 重合。
    - **最短 `0.60s` 过滤与跨切割点钳制**（依据 `AutoZoomPlanner.swift:21-39`）：所有生成的 `ZoomClip` 严格钳制在所属 `TimelineClip` 的输出区间 `[segOutStart, segOutEnd]` 内部，钳制后总跨度 `endTime - startTime < 0.60s` 的碎块直接丢弃。渲染解算时推近与拉远过渡时长动态按 `effectiveEnter = Math.min(enterDuration, (endTime - startTime) * 0.45)` 与 `effectiveExit = Math.min(exitDuration, (endTime - startTime) * 0.45)` 钳制，保证任意 `>= 0.60s` 的缩放块进出曲线平滑不重叠。
 
+#### 7.1.1 2D/3D 运镜相机求值与 3x3 逆单应性矩阵（`zoomInterpolator.ts` & `scene_eval.rs`）
+
+为保证前端实时预览与后端 wgpu 离线导出像素级同源，TypeScript 端 `src/core/zoomInterpolator.ts` 与 Rust 端 `src-tauri/src/media/scene_eval.rs` 严格共享同一套纯数学求值公式：
+
+1. **强度与目标欧拉角映射**：
+   - `subtle` -> `maxDeg = 7.0°`，`default` -> `maxDeg = 13.0°`，`strong` -> `maxDeg = 20.0°`。
+   - `tiltPreset == 'auto'` 时，令 `dx = clamp(focus.x - 0.5, -0.5, 0.5) * 2`、`dy = clamp(focus.y - 0.5, -0.5, 0.5) * 2`，采用连续无跳变混合公式：
+     - `targetRx = dy * maxDeg * 0.72 + maxDeg * 0.14 * (1 - |dy|)`
+     - `targetRy = -dx * maxDeg * 0.85 + maxDeg * 0.22 * (1 - |dx|)`
+     - `targetRz = -dx * dy * maxDeg * 0.12`
+   - `left / right / top / bottom` 映射为对应轴向固定比例角度；`custom` 直接读取钳制后的 `(rotateX, rotateY, rotateZ)`。
+   - 任意时刻 `t` 的实时角度与偏移随片段缓动进度 `p ∈ [0, 1]` 线性插值：`angle(t) = targetAngle * p`，`offset(t) = (mode == 'fixed' ? offset : 0) * p`。
+2. **显式 3x3 透视单应性矩阵 `H` 与解析逆矩阵 `H⁻¹`**：
+   - 设透视相机焦距 `f = 1.65 * max(W, H)`（分辨率自适应，保证 1080p / 2K / 4K 与预览窗口透视观感一致），3D 旋转矩阵 `R = Rz(rz) * Ry(ry) * Rx(rx)` 仅取作用在 `z = 0` 卡片平面上的前两列 `(r00..r21)`。
+   - 令 `c0 = -anchorX * scale + offsetX * W`、`c1 = -anchorY * scale + offsetY * H`、`cx = W * 0.5`、`cy = H * 0.5`，则卡片局部像素 `(px, py, 1)` 到输出画布齐次坐标 `(ox*w, oy*w, w)` 的正向 3x3 矩阵为：
+     - `h20 = -(r20 * scale) / f`，`h21 = -(r21 * scale) / f`，`h22 = 1 - (r20 * c0 + r21 * c1) / f`
+     - `h00 = r00 * scale + cx * h20`，`h01 = r01 * scale + cx * h21`，`h02 = r00 * c0 + r01 * c1 + cx * h22`
+     - `h10 = r10 * scale + cy * h20`，`h11 = r11 * scale + cy * h21`，`h12 = r10 * c0 + r11 * c1 + cy * h22`
+   - 通过 3x3 解析伴随矩阵除以行列式直接得到逆单应性矩阵 `H⁻¹`。当 `rx = ry = rz = 0`（2D 模式）时，`h20 = h21 = 0, h22 = 1`，`H⁻¹` 精确退化为 2D 仿射逆矩阵，实现 2D 与 3D 渲染管线零分支统一。
+
 ### 7.2 光标轨迹重构与零相位弹簧引擎 `pointerTrack.ts`（对标 `PointerTrack.swift`）
 
 完整复刻 DogSC `PointerTrack.swift` 物理平滑机制，并补齐静止淡入淡出与跨剪辑切口平滑桥接：
@@ -828,6 +859,17 @@ pub struct AppError {
    - **第 4 层（样机装饰外框层）**：按 `frameStyle` 绘制 `win11` 现代标题栏、`browser` 极简顶栏或 `none` 无外框。
    - **第 5 层（源视频帧画面层）**：使用 `imageSmoothingQuality = 'high'` 将源帧绘制到内容矩形。
    - **第 6 层（矢量化光标、透明度淡入淡出与点击涟漪层）**：绘制当前片段区间内的扩散点击涟漪；若 `cursor !== null && cursor.opacity > 0.001`，设置 `ctx.globalAlpha = cursor.opacity`，绕热点 `(cx, cy)` 旋转 `rotationRadians` 并缩放 `cursorScale * pressScale`，按 6 类 `CursorKind` 或 `'dot'` 绘制高清 `Path2D` 矢量光标。
+
+#### 8.1.4 真 3D 透视双端同源渲染管线（WebGL2 预览翘曲 + wgpu 导出着色器）
+
+1. **后端原生 wgpu 离线导出（`src-tauri/src/media/composite.wgsl` & `gpu_compositor.rs`）**：
+   - 将 `SceneUniforms` 中原有的 2x2 逆相机矩阵替换为完整的 3x3 逆单应性矩阵（`inv_h0: vec4<f32>`、`inv_h1: vec4<f32>`、`inv_h2: vec4<f32>`）。
+   - 片元着色器中对每个输出像素 `pos_px` 计算 `hw = dot(u.inv_h2.xyz, vec3(pos_px, 1.0))`；若 `hw <= 1e-4` 直接输出背景色，否则透视除法得到精确的卡片空间坐标 `p = vec2(dot(u.inv_h0.xyz, ...), dot(u.inv_h1.xyz, ...)) / hw`。
+   - 利用 WGSL 屏幕空间偏导 `fwidth(p)` 动态计算局部抗锯齿宽度 `aa`，保证近端放大边与远端收缩边的圆角 SDF、样机标题栏、内边框和矢量光标均无锯齿。
+2. **前端编辑器实时预览（`src/renderer/perspectiveRenderer.ts` + `compositeRenderer.ts`）**：
+   - 当当前帧处于 2D 模式（`isPerspective === false`）时，保持现有零开销 Canvas2D 直绘路径。
+   - 当当前帧处于 3D 透视模式（`isPerspective === true`）时：先将未做相机变换的卡片合成层（第 3–6 层：阴影、圆角卡片、标题栏、视频帧、内边框、矢量光标与点击特效）绘制到复用离屏 Canvas，再经单例 WebGL2 透视翘曲器（单 pass 全屏四边形，片元着色器输入与 wgpu 完全一致的 3x3 逆单应性矩阵 `invH` + 双线性纹理采样）投射到预览画布背景层之上。
+   - 该方案无需改动 `<canvas ref={canvasRef}>` 的 2D 上下文，全部 9 种光标样式、6 种点击特效和样机边框自动获得真 3D 透视，单帧 GPU 翘曲耗时 `< 0.5ms`，并在无 WebGL2 的单元测试环境下自动安全降级至 2D 仿射。
 
 ### 8.2 专用 Worker 离线同源合成、流式帧供给与 4 组合音频压制
 
@@ -917,6 +959,15 @@ sequenceDiagram
    - `timeline-workbench-engineer` 严格对齐 `UI-DESIGN-SPEC.md` 与 `prototype/index.html` 实现 `tokens.css`、`RecorderIslandWindow`、`RecordDoneCard`、双标签 `LeftSidebar`、`TimelinePanel`、`timelineOps.ts` 与显式事务 `HistoryStack`。
 3. **里程碑 M3（端到端联调）**：打通「悬浮岛开录 -> 停止弹出 `RecordDoneCard`（验证直存原片与进入编辑器两条分支） -> 60 FPS 同源预览剪辑 -> Worker 离线同源导出 MP4/M4A」完整闭环。
 4. **里程碑 M4（量化质检与纯净环境安装包交付）**：执行全量单元测试、视听打板同步实测、高 DPI 像素靶标校验、Sidecar 封装与无 PATH 纯净环境回归测试。
+
+#### 9.1.1 V1.1 2D / 3D 运镜专项分阶段实施计划
+
+| 阶段 | 核心交付内容 | 涉及文件 | 验证门禁 |
+| :--- | :--- | :--- | :--- |
+| **Phase 1：数据模型与同源 3D 数学层** | 扩展 TS/Rust `ZoomClip` 3D 字段（`#[serde(default)]` 向后兼容）；在 `zoomInterpolator.ts` 与 `scene_eval.rs` 实现完全一致的 3D 角度求值与 3x3 逆单应性矩阵 `H⁻¹` | `src/core/types.ts`、`src/core/zoomInterpolator.ts`、`src-tauri/src/project/schema.rs`、`src-tauri/src/media/scene_eval.rs` | 新增 TS/Rust 双端单元测试断言 2D 退化等价性、4 角点透视投影往返误差 `< 1e-6` 及旧 `.xsc` 兼容反序列化 |
+| **Phase 2：wgpu 离线导出真 3D 着色器** | 升级 `SceneUniforms` 与 `composite.wgsl` 接入 3x3 逆单应性矩阵与透视除法 + `fwidth(p)` 抗锯齿 | `src-tauri/src/media/composite.wgsl`、`src-tauri/src/media/gpu_compositor.rs` | `cargo test --lib` 全量通过；验证 2D 导出零回归、3D 片段透视边缘无锯齿撕裂 |
+| **Phase 3：WebGL2 实时预览翘曲器** | 新增 `perspectiveRenderer.ts` 单例离屏 WebGL2 3D 翘曲器并在 `compositeRenderer.ts` 中按 `isPerspective` 自动分流，保留无 GPU 单测降级路径 | `src/renderer/perspectiveRenderer.ts`、`src/renderer/compositeRenderer.ts`、`src/windows/EditorMainWindow.tsx` | `bun test` 与 `bun run typecheck` 通过；预览拖拽 3D 滑杆稳定 60 FPS，与导出帧角点偏差 `< 1.5px` |
+| **Phase 4：FocuSee 风格 2D/3D 交互面板与时间轴** | 移除冗余全局 `tilt3D` 开关；时间轴缩放块展示 `2D / 3D` 徽标与区分配色；右侧检查器实现 `2D/3D` 切换、倍率 `1.0x-4.0x`、4 档过渡速度、3 档 3D 强度、6 种倾角预设、手动 X/Y 偏移与三轴滑杆，以及全片默认风格与批量切换 | `src/components/InspectorPanel.tsx`、`src/components/TimelinePanel.tsx`、`src/core/autoZoomPlanner.ts`、`src/core/timelineOps.ts`、`src/windows/EditorMainWindow.tsx`、`src/styles/app.css` | 全量 `bun run typecheck` + `bun test` + `cargo test --lib` 通过，并人工核验 2D/3D 预览与导出实拍成片 |
 
 ### 9.2 自动化单元测试清单
 

@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "recorder-island",
+        "title": "KinoCap",
         "visible": false,
         "width": 480,
         "height": 360,

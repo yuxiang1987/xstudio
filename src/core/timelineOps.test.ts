@@ -3,12 +3,16 @@ import { describe, expect, test } from 'bun:test';
 import { HistoryStack } from './historyStack';
 import {
   addManualZoomClip,
+  buildZoomMotionSwitchPatch,
+  computeClampedTransitionDuration,
   computeZoomAnchorScrollLeft,
+  convertAllZoomsMotionType,
   resizeZoomClip,
   rippleDeleteClip,
   snapTimelineTime,
   splitClipAt,
   TimelineMap,
+  ZOOM_SPEED_PRESETS,
 } from './timelineOps';
 import type { ProjectSchema } from './types';
 
@@ -33,7 +37,6 @@ function makeProject(overrides: Partial<ProjectSchema> = {}): ProjectSchema {
       hasMicAudio: false,
     },
     clips: [{ id: 'c1', label: 'Clip 1', sourceStart: 0, sourceEnd: 10 }],
-    markers: [],
     zooms: [],
     appearance: {
       backgroundId: 'ocean',
@@ -126,34 +129,6 @@ describe('rippleDeleteClip', () => {
     if (!res.ok) expect(res.reason).toBe('last_clip');
   });
 
-  test('removes markers inside deleted range and shifts later markers left', () => {
-    const project = makeProject({
-      clips: [
-        { id: 'c1', label: 'A', sourceStart: 0, sourceEnd: 2 },
-        { id: 'c2', label: 'B', sourceStart: 2, sourceEnd: 5 },
-        { id: 'c3', label: 'C', sourceStart: 5, sourceEnd: 8 },
-      ],
-      markers: [
-        { id: 'm1', time: 1.0, label: 'before' },
-        { id: 'm2', time: 3.5, label: 'inside' },
-        { id: 'm3', time: 5.0, label: 'boundary-end' },
-        { id: 'm4', time: 7.0, label: 'after' },
-      ],
-    });
-
-    const res = rippleDeleteClip(project, 'c2');
-    expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.deletedDuration).toBeCloseTo(3);
-      expect(res.project.clips.map((c) => c.id)).toEqual(['c1', 'c3']);
-      expect(res.project.markers.map((m) => [m.id, m.time])).toEqual([
-        ['m1', 1],
-        ['m3', 2],
-        ['m4', 4],
-      ]);
-    }
-  });
-
   test('applies 0.60s uniform retention rule to overlapping zoom clips', () => {
     const baseZoom = {
       enterDuration: 0.7,
@@ -216,11 +191,99 @@ describe('addManualZoomClip', () => {
     if (okRes.ok) {
       expect(okRes.zoom.startTime).toBeCloseTo(0.5);
       expect(okRes.zoom.endTime).toBeCloseTo(2.0);
+      expect(okRes.zoom.motionType).toBe('2d');
+    }
+
+    const ok3DRes = addManualZoomClip(project, 4.5, 'z3', '3d');
+    expect(ok3DRes.ok).toBe(true);
+    if (ok3DRes.ok) {
+      expect(ok3DRes.zoom).toMatchObject({
+        id: 'z3',
+        motionType: '3d',
+        intensity: 'default',
+        tiltPreset: 'auto',
+        rotateX: 0,
+        rotateY: 0,
+        rotateZ: 0,
+        offsetX: 0,
+        offsetY: 0,
+      });
     }
 
     const tightRes = addManualZoomClip(project, 1.6);
     expect(tightRes.ok).toBe(false);
     if (!tightRes.ok) expect(tightRes.reason).toBe('insufficient_space');
+  });
+});
+
+describe('FocuSee 2D/3D speed presets and batch motion conversion', () => {
+  test('clamps 4 speed presets to 45% of clip duration', () => {
+    expect(ZOOM_SPEED_PRESETS.map((p) => [p.id, p.durationSec])).toEqual([
+      ['slow', 1.1],
+      ['medium', 0.7],
+      ['fast', 0.45],
+      ['veryFast', 0.25],
+    ]);
+
+    // 1.20s clip -> max 45% = 0.54s
+    expect(computeClampedTransitionDuration({ startTime: 1.0, endTime: 2.2 }, 1.1)).toBeCloseTo(0.54, 6);
+    expect(computeClampedTransitionDuration({ startTime: 1.0, endTime: 2.2 }, 0.7)).toBeCloseTo(0.54, 6);
+    expect(computeClampedTransitionDuration({ startTime: 1.0, endTime: 2.2 }, 0.45)).toBeCloseTo(0.45, 6);
+    // 4.00s clip -> max 45% = 1.80s (unclamped for all 4 presets)
+    expect(computeClampedTransitionDuration({ startTime: 1.0, endTime: 5.0 }, 1.1)).toBeCloseTo(1.1, 6);
+  });
+
+  test('switches single clip and batch converts all clips between 2d and 3d while filling defaults', () => {
+    const legacyZoom = {
+      id: 'z1',
+      startTime: 1.0,
+      endTime: 5.0,
+      enterDuration: 0.7,
+      exitDuration: 0.7,
+      scale: 1.6,
+      mode: 'auto' as const,
+      focus: { x: 0.3, y: 0.4 },
+      origin: 'automatic' as const,
+      easing: 'spring' as const,
+    };
+
+    const patchTo3D = buildZoomMotionSwitchPatch(legacyZoom, '3d');
+    expect(patchTo3D).toEqual({
+      motionType: '3d',
+      intensity: 'default',
+      tiltPreset: 'auto',
+      rotateX: 0,
+      rotateY: 0,
+      rotateZ: 0,
+      offsetX: 0,
+      offsetY: 0,
+    });
+
+    const project = makeProject({
+      zooms: [
+        legacyZoom,
+        {
+          ...legacyZoom,
+          id: 'z2',
+          startTime: 6.0,
+          endTime: 9.0,
+          motionType: '3d',
+          intensity: 'strong',
+          tiltPreset: 'right',
+        },
+      ],
+    });
+
+    const all3D = convertAllZoomsMotionType(project, '3d');
+    expect(all3D.zooms[0]).toMatchObject({ id: 'z1', motionType: '3d', intensity: 'default', tiltPreset: 'auto' });
+    expect(all3D.zooms[1]).toMatchObject({ id: 'z2', motionType: '3d', intensity: 'strong', tiltPreset: 'right' });
+
+    // Already all 3D with complete fields -> idempotent reference
+    expect(convertAllZoomsMotionType(all3D, '3d')).toBe(all3D);
+
+    const all2D = convertAllZoomsMotionType(all3D, '2d');
+    expect(all2D.zooms.every((z) => z.motionType === '2d')).toBe(true);
+    expect(convertAllZoomsMotionType(all2D, '2d')).toBe(all2D);
   });
 });
 

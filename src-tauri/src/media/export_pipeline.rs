@@ -188,8 +188,21 @@ pub fn build_temp_export_path(output_path: &Path, format: ExportFormat) -> PathB
     let suffix = match format {
         ExportFormat::M4aAudio => ".part.m4a",
         ExportFormat::Mp4H264 | ExportFormat::Mp4Hevc => ".part.mp4",
+        ExportFormat::Gif => ".part.gif",
     };
     os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn build_gif_stage_mp4_path(output_path: &Path) -> PathBuf {
+    let mut os = output_path.as_os_str().to_os_string();
+    os.push(".gif-stage.mp4");
+    PathBuf::from(os)
+}
+
+fn build_gif_palette_path(output_path: &Path) -> PathBuf {
+    let mut os = output_path.as_os_str().to_os_string();
+    os.push(".gif-palette.png");
     PathBuf::from(os)
 }
 
@@ -722,6 +735,45 @@ pub fn build_export_nv12_ffmpeg_args(
     args
 }
 
+pub fn build_gif_palettegen_ffmpeg_args(
+    stage_mp4_path: &Path,
+    palette_path: &Path,
+) -> Vec<String> {
+    vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        stage_mp4_path.to_string_lossy().into_owned(),
+        "-vf".to_string(),
+        "palettegen=stats_mode=diff".to_string(),
+        "-y".to_string(),
+        palette_path.to_string_lossy().into_owned(),
+    ]
+}
+
+pub fn build_gif_paletteuse_ffmpeg_args(
+    stage_mp4_path: &Path,
+    palette_path: &Path,
+    temp_gif_path: &Path,
+) -> Vec<String> {
+    vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-i".to_string(),
+        stage_mp4_path.to_string_lossy().into_owned(),
+        "-i".to_string(),
+        palette_path.to_string_lossy().into_owned(),
+        "-lavfi".to_string(),
+        "paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle".to_string(),
+        "-loop".to_string(),
+        "0".to_string(),
+        "-y".to_string(),
+        temp_gif_path.to_string_lossy().into_owned(),
+    ]
+}
+
 pub fn build_m4a_export_ffmpeg_args(
     audio_plan: &AudioFilterPlan,
     temp_output_path: &Path,
@@ -831,6 +883,36 @@ pub fn build_save_raw_ffmpeg_args(
 
 fn validate_export_request(request: &StartExportRequest) -> Result<(), AppError> {
     if request.format == ExportFormat::M4aAudio {
+        return Ok(());
+    }
+    if request.format == ExportFormat::Gif {
+        if request.width < 64
+            || request.height < 64
+            || request.width > 3840
+            || request.height > 2160
+            || request.width % 2 != 0
+            || request.height % 2 != 0
+        {
+            return Err(AppError {
+                code: AppErrorCode::InvalidRegionBounds,
+                message: "GIF 导出分辨率必须为 64~3840 范围内的正偶数宽高".into(),
+                detail: Some(format!("{}x{}", request.width, request.height)),
+            });
+        }
+        if !matches!(request.fps, 10 | 15 | 20 | 25 | 30) {
+            return Err(AppError {
+                code: AppErrorCode::InvalidStateTransition,
+                message: "GIF 导出帧率仅支持 10 / 15 / 20 / 25 / 30 FPS".into(),
+                detail: Some(request.fps.to_string()),
+            });
+        }
+        if request.total_frames == 0 {
+            return Err(AppError {
+                code: AppErrorCode::InvalidStateTransition,
+                message: "导出总帧数必须大于 0".into(),
+                detail: None,
+            });
+        }
         return Ok(());
     }
     if !ALLOWED_EXPORT_RESOLUTIONS.contains(&(request.width, request.height)) {
@@ -1829,11 +1911,18 @@ fn wait_child_cancellable(
 }
 
 struct ActiveExportSession {
+    export_id: String,
     port: u16,
     is_audio_only: bool,
+    is_gif: bool,
     is_native_gpu: bool,
+    total_frames: u64,
+    ffmpeg_bin: PathBuf,
     output_path: PathBuf,
     temp_path: PathBuf,
+    gif_stage_mp4_path: Option<PathBuf>,
+    gif_palette_path: Option<PathBuf>,
+    emitter: Option<ProgressEmitter>,
     cancel_flag: Arc<AtomicBool>,
     finish_flag: Arc<AtomicBool>,
     error_slot: Arc<Mutex<Option<String>>>,
@@ -1902,7 +1991,7 @@ pub fn build_export_encoder_fallback_chain(
         }
     };
     match format {
-        ExportFormat::Mp4H264 => {
+        ExportFormat::Mp4H264 | ExportFormat::Gif => {
             push_unique(&mut chain, &report.preferred_h264);
             for item in &report.h264 {
                 push_unique(&mut chain, item);
@@ -2292,11 +2381,18 @@ impl ExportManager {
             self.sessions.lock().insert(
                 export_id.clone(),
                 ActiveExportSession {
+                    export_id: export_id.clone(),
                     port: 0,
                     is_audio_only: true,
+                    is_gif: false,
                     is_native_gpu: false,
+                    total_frames: 0,
+                    ffmpeg_bin,
                     output_path,
                     temp_path,
+                    gif_stage_mp4_path: None,
+                    gif_palette_path: None,
+                    emitter: None,
                     cancel_flag,
                     finish_flag: Arc::new(AtomicBool::new(false)),
                     error_slot: Arc::new(Mutex::new(None)),
@@ -2335,19 +2431,30 @@ impl ExportManager {
             );
         }
 
+        let is_gif = request.format == ExportFormat::Gif;
+        let gif_stage_mp4_path = is_gif.then(|| build_gif_stage_mp4_path(&output_path));
+        let gif_palette_path = is_gif.then(|| build_gif_palette_path(&output_path));
+        let stage_output_path = gif_stage_mp4_path
+            .clone()
+            .unwrap_or_else(|| temp_path.clone());
+
         let decode_segments = Arc::new(plan_clip_decode_segments(
             &request.clips,
             request.fps,
             request.total_frames,
         ));
         let fallback_chain = select_video_encoder_chain(probe_cache, request.format)?;
-        let audio_plan = build_audio_filter_plan(
-            1,
-            source_media.system_audio_path.as_deref(),
-            source_media.mic_audio_path.as_deref(),
-            &request.clips,
-            &request.audio_mix,
-        );
+        let audio_plan = if is_gif {
+            None
+        } else {
+            build_audio_filter_plan(
+                1,
+                source_media.system_audio_path.as_deref(),
+                source_media.mic_audio_path.as_deref(),
+                &request.clips,
+                &request.audio_mix,
+            )
+        };
 
         let encoder_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let mut initial_sink: Option<FfmpegExportSink> = None;
@@ -2361,7 +2468,7 @@ impl ExportManager {
                 request.fps,
                 candidate,
                 audio_plan.as_ref(),
-                &temp_path,
+                &stage_output_path,
                 encoder_child.clone(),
             ) {
                 Ok(sink) => {
@@ -2445,7 +2552,8 @@ impl ExportManager {
         let writer_error_slot = error_slot.clone();
         let writer_export_id = export_id.clone();
         let writer_ffmpeg_bin = ffmpeg_bin.clone();
-        let writer_temp_path = temp_path.clone();
+        let writer_temp_path = stage_output_path.clone();
+        let writer_emitter = emitter.clone();
         let writer_encoder_child = encoder_child.clone();
         let writer_audio_plan = audio_plan;
         let writer_width = request.width;
@@ -2489,13 +2597,23 @@ impl ExportManager {
                             .saturating_duration_since(started)
                             .as_secs_f64()
                             .max(0.001);
-                        emitter(ExportProgressPayload {
+                        let raw_percent =
+                            (frames as f64 / total_frames as f64 * 100.0).clamp(0.0, 100.0);
+                        writer_emitter(ExportProgressPayload {
                             export_id: writer_export_id.clone(),
                             encoded_frames: frames,
                             total_frames,
-                            percent: (frames as f64 / total_frames as f64 * 100.0).clamp(0.0, 100.0),
+                            percent: if is_gif {
+                                raw_percent * 0.75
+                            } else {
+                                raw_percent
+                            },
                             speed_fps: frames as f64 / elapsed,
-                            active_encoder: active_encoder.to_string(),
+                            active_encoder: if is_gif {
+                                format!("gif ({active_encoder})")
+                            } else {
+                                active_encoder.to_string()
+                            },
                         });
                     }
                 };
@@ -2564,7 +2682,7 @@ impl ExportManager {
             })?;
 
         let shared_ctx = SharedExportContext {
-            ffmpeg_bin,
+            ffmpeg_bin: ffmpeg_bin.clone(),
             source_video: source_media.video_path,
             decode_width: source_media.decode_width,
             decode_height: source_media.decode_height,
@@ -2678,11 +2796,18 @@ impl ExportManager {
         self.sessions.lock().insert(
             export_id.clone(),
             ActiveExportSession {
+                export_id: export_id.clone(),
                 port,
                 is_audio_only: false,
+                is_gif,
                 is_native_gpu: false,
+                total_frames,
+                ffmpeg_bin,
                 output_path,
                 temp_path,
+                gif_stage_mp4_path,
+                gif_palette_path,
+                emitter: Some(emitter),
                 cancel_flag,
                 finish_flag,
                 error_slot,
@@ -2701,7 +2826,11 @@ impl ExportManager {
             export_id,
             frame_stream_port: port,
             auth_token,
-            selected_encoder,
+            selected_encoder: if is_gif {
+                format!("gif ({selected_encoder})")
+            } else {
+                selected_encoder
+            },
             decode_width: source_media.decode_width,
             decode_height: source_media.decode_height,
         })
@@ -2718,19 +2847,30 @@ impl ExportManager {
         temp_path: PathBuf,
         emitter: ProgressEmitter,
     ) -> Result<StartExportResponse, AppError> {
+        let is_gif = request.format == ExportFormat::Gif;
+        let gif_stage_mp4_path = is_gif.then(|| build_gif_stage_mp4_path(&output_path));
+        let gif_palette_path = is_gif.then(|| build_gif_palette_path(&output_path));
+        let stage_output_path = gif_stage_mp4_path
+            .clone()
+            .unwrap_or_else(|| temp_path.clone());
+
         let decode_segments = Arc::new(plan_clip_decode_segments(
             &request.clips,
             request.fps,
             request.total_frames,
         ));
         let fallback_chain = select_video_encoder_chain(probe_cache, request.format)?;
-        let audio_plan = build_audio_filter_plan(
-            1,
-            source_media.system_audio_path.as_deref(),
-            source_media.mic_audio_path.as_deref(),
-            &request.clips,
-            &request.audio_mix,
-        );
+        let audio_plan = if is_gif {
+            None
+        } else {
+            build_audio_filter_plan(
+                1,
+                source_media.system_audio_path.as_deref(),
+                source_media.mic_audio_path.as_deref(),
+                &request.clips,
+                &request.audio_mix,
+            )
+        };
 
         let appearance = request
             .appearance
@@ -2774,7 +2914,7 @@ impl ExportManager {
                 request.fps,
                 candidate,
                 audio_plan.as_ref(),
-                &temp_path,
+                &stage_output_path,
                 encoder_child.clone(),
             ) {
                 Ok(sink) => {
@@ -3150,8 +3290,9 @@ impl ExportManager {
         let writer_cancel = cancel_flag.clone();
         let writer_error_slot = error_slot.clone();
         let writer_export_id = export_id.clone();
-        let writer_ffmpeg_bin = ffmpeg_bin;
-        let writer_temp_path = temp_path.clone();
+        let writer_ffmpeg_bin = ffmpeg_bin.clone();
+        let writer_temp_path = stage_output_path.clone();
+        let writer_emitter = emitter.clone();
         let writer_encoder_child = encoder_child.clone();
         let writer_audio_plan = audio_plan;
         let writer_width = request.width;
@@ -3194,14 +3335,23 @@ impl ExportManager {
                             .saturating_duration_since(started)
                             .as_secs_f64()
                             .max(0.001);
-                        emitter(ExportProgressPayload {
+                        let raw_percent = (frames as f64 / total_frames as f64 * 100.0)
+                            .clamp(0.0, 100.0);
+                        writer_emitter(ExportProgressPayload {
                             export_id: writer_export_id.clone(),
                             encoded_frames: frames,
                             total_frames,
-                            percent: (frames as f64 / total_frames as f64 * 100.0)
-                                .clamp(0.0, 100.0),
+                            percent: if is_gif {
+                                raw_percent * 0.75
+                            } else {
+                                raw_percent
+                            },
                             speed_fps: frames as f64 / elapsed,
-                            active_encoder: active_encoder.to_string(),
+                            active_encoder: if is_gif {
+                                format!("gif ({active_encoder})")
+                            } else {
+                                active_encoder.to_string()
+                            },
                         });
                     }
                 };
@@ -3252,6 +3402,7 @@ impl ExportManager {
                 let _ = decode_thread.join();
                 let _ = gpu_submit_thread.join();
                 let _ = gpu_readback_thread.join();
+                remove_temp_file_with_retry(&stage_output_path);
                 remove_temp_file_with_retry(&temp_path);
                 return Err(AppError {
                     code: AppErrorCode::EncoderInitFailed,
@@ -3267,11 +3418,18 @@ impl ExportManager {
         self.sessions.lock().insert(
             export_id.clone(),
             ActiveExportSession {
+                export_id: export_id.clone(),
                 port: 0,
                 is_audio_only: false,
+                is_gif,
                 is_native_gpu: true,
+                total_frames,
+                ffmpeg_bin,
                 output_path,
                 temp_path,
+                gif_stage_mp4_path,
+                gif_palette_path,
+                emitter: Some(emitter),
                 cancel_flag,
                 finish_flag,
                 error_slot,
@@ -3290,7 +3448,11 @@ impl ExportManager {
             export_id,
             frame_stream_port: 0,
             auth_token: String::new(),
-            selected_encoder,
+            selected_encoder: if is_gif {
+                format!("gif ({selected_encoder})")
+            } else {
+                selected_encoder
+            },
             decode_width: source_media.decode_width,
             decode_height: source_media.decode_height,
         })
@@ -3369,6 +3531,12 @@ impl ExportManager {
             session.terminate_encoder();
             session.shutdown_all_streams();
             let _ = std::fs::remove_file(&session.temp_path);
+            if let Some(p) = &session.gif_stage_mp4_path {
+                remove_temp_file_with_retry(p);
+            }
+            if let Some(p) = &session.gif_palette_path {
+                remove_temp_file_with_retry(p);
+            }
             let code = if !has_recorded_error && session.cancel_flag.load(Ordering::Acquire) {
                 AppErrorCode::ExportCancelled
             } else {
@@ -3381,24 +3549,142 @@ impl ExportManager {
             });
         }
 
+        let stage_path_ref = session
+            .gif_stage_mp4_path
+            .as_deref()
+            .unwrap_or(&session.temp_path);
         if let Some(child) = session.encoder_child.lock().take() {
-            wait_child_cancellable(
+            if let Err(err) = wait_child_cancellable(
                 child,
                 &session.cancel_flag,
-                &session.temp_path,
+                stage_path_ref,
                 session.stderr_thread.take(),
                 "导出",
-            )?;
+            ) {
+                if let Some(p) = &session.gif_stage_mp4_path {
+                    remove_temp_file_with_retry(p);
+                }
+                if let Some(p) = &session.gif_palette_path {
+                    remove_temp_file_with_retry(p);
+                }
+                remove_temp_file_with_retry(&session.temp_path);
+                return Err(err);
+            }
         }
 
         if session.cancel_flag.load(Ordering::Acquire) {
-            let _ = std::fs::remove_file(&session.temp_path);
+            remove_temp_file_with_retry(&session.temp_path);
+            if let Some(p) = &session.gif_stage_mp4_path {
+                remove_temp_file_with_retry(p);
+            }
+            if let Some(p) = &session.gif_palette_path {
+                remove_temp_file_with_retry(p);
+            }
             return Err(AppError {
                 code: AppErrorCode::ExportCancelled,
                 message: "导出已取消".into(),
                 detail: None,
             });
         }
+
+        if session.is_gif {
+            let gif_res = (|| -> Result<(), AppError> {
+                let stage_mp4 = session.gif_stage_mp4_path.as_ref().ok_or_else(|| AppError {
+                    code: AppErrorCode::InvalidStateTransition,
+                    message: "缺少 GIF 中间视频路径".into(),
+                    detail: None,
+                })?;
+                let palette_path = session.gif_palette_path.as_ref().ok_or_else(|| AppError {
+                    code: AppErrorCode::InvalidStateTransition,
+                    message: "缺少 GIF 调色板路径".into(),
+                    detail: None,
+                })?;
+
+                let emit_gif_stage = |percent: f64, label: &str| {
+                    if let Some(emitter) = &session.emitter {
+                        emitter(ExportProgressPayload {
+                            export_id: session.export_id.clone(),
+                            encoded_frames: session.total_frames,
+                            total_frames: session.total_frames,
+                            percent,
+                            speed_fps: 0.0,
+                            active_encoder: label.to_string(),
+                        });
+                    }
+                };
+
+                // Pass 1: 生成全局 256 色最优调色板
+                emit_gif_stage(80.0, "gif (palettegen)");
+                let palette_args = build_gif_palettegen_ffmpeg_args(stage_mp4, palette_path);
+                let palette_refs: Vec<&str> = palette_args.iter().map(String::as_str).collect();
+                let mut palette_child = spawn_media_command(
+                    &session.ffmpeg_bin,
+                    &palette_refs,
+                    Stdio::null(),
+                    Stdio::null(),
+                    Stdio::piped(),
+                )
+                .map_err(|err| AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "启动 GIF 调色板生成 FFmpeg 子进程失败".into(),
+                    detail: Some(err),
+                })?;
+                let palette_stderr = palette_child.stderr.take().map(spawn_stderr_drain);
+                *session.encoder_child.lock() = Some(palette_child);
+                if let Some(child) = session.encoder_child.lock().take() {
+                    wait_child_cancellable(
+                        child,
+                        &session.cancel_flag,
+                        palette_path,
+                        palette_stderr,
+                        "GIF 调色板生成",
+                    )?;
+                }
+
+                // Pass 2: 应用调色板生成最终 GIF
+                emit_gif_stage(90.0, "gif (paletteuse)");
+                let gif_args =
+                    build_gif_paletteuse_ffmpeg_args(stage_mp4, palette_path, &session.temp_path);
+                let gif_refs: Vec<&str> = gif_args.iter().map(String::as_str).collect();
+                let mut gif_child = spawn_media_command(
+                    &session.ffmpeg_bin,
+                    &gif_refs,
+                    Stdio::null(),
+                    Stdio::null(),
+                    Stdio::piped(),
+                )
+                .map_err(|err| AppError {
+                    code: AppErrorCode::EncoderInitFailed,
+                    message: "启动 GIF 编码 FFmpeg 子进程失败".into(),
+                    detail: Some(err),
+                })?;
+                let gif_stderr = gif_child.stderr.take().map(spawn_stderr_drain);
+                *session.encoder_child.lock() = Some(gif_child);
+                if let Some(child) = session.encoder_child.lock().take() {
+                    wait_child_cancellable(
+                        child,
+                        &session.cancel_flag,
+                        &session.temp_path,
+                        gif_stderr,
+                        "GIF 编码",
+                    )?;
+                }
+                emit_gif_stage(99.0, "gif (paletteuse)");
+                Ok(())
+            })();
+
+            if let Some(p) = &session.gif_stage_mp4_path {
+                remove_temp_file_with_retry(p);
+            }
+            if let Some(p) = &session.gif_palette_path {
+                remove_temp_file_with_retry(p);
+            }
+            if let Err(err) = gif_res {
+                remove_temp_file_with_retry(&session.temp_path);
+                return Err(err);
+            }
+        }
+
         atomic_replace_export_file(&session.temp_path, &session.output_path)?;
 
         let file_size_bytes = std::fs::metadata(&session.output_path)
@@ -3454,6 +3740,12 @@ impl ExportManager {
             let _ = child.wait();
         }
         remove_temp_file_with_retry(&session.temp_path);
+        if let Some(p) = &session.gif_stage_mp4_path {
+            remove_temp_file_with_retry(p);
+        }
+        if let Some(p) = &session.gif_palette_path {
+            remove_temp_file_with_retry(p);
+        }
         Ok(())
     }
 }
@@ -3533,6 +3825,40 @@ mod tests {
             validate_export_request(&bad_fps).unwrap_err().code,
             AppErrorCode::InvalidStateTransition
         );
+
+        let mut gif_ok = sample_request(1280, 720, ExportFormat::Gif);
+        gif_ok.fps = 15;
+        assert!(validate_export_request(&gif_ok).is_ok());
+
+        let mut gif_odd = sample_request(855, 480, ExportFormat::Gif);
+        gif_odd.fps = 15;
+        assert_eq!(
+            validate_export_request(&gif_odd).unwrap_err().code,
+            AppErrorCode::InvalidRegionBounds
+        );
+
+        let mut gif_bad_fps = sample_request(1280, 720, ExportFormat::Gif);
+        gif_bad_fps.fps = 60;
+        assert_eq!(
+            validate_export_request(&gif_bad_fps).unwrap_err().code,
+            AppErrorCode::InvalidStateTransition
+        );
+
+        let part_gif = build_temp_export_path(Path::new(r"C:\tmp\demo.gif"), ExportFormat::Gif);
+        assert!(part_gif.to_string_lossy().ends_with(".part.gif"));
+
+        let pal_args = build_gif_palettegen_ffmpeg_args(
+            Path::new(r"C:\tmp\demo.gif.gif-stage.mp4"),
+            Path::new(r"C:\tmp\demo.gif.gif-palette.png"),
+        );
+        assert!(pal_args.contains(&"palettegen=stats_mode=diff".to_string()));
+        let gif_args = build_gif_paletteuse_ffmpeg_args(
+            Path::new(r"C:\tmp\demo.gif.gif-stage.mp4"),
+            Path::new(r"C:\tmp\demo.gif.gif-palette.png"),
+            Path::new(r"C:\tmp\demo.gif.part.gif"),
+        );
+        assert!(gif_args.contains(&"paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle".to_string()));
+        assert!(gif_args.contains(&"-loop".to_string()));
     }
 
     #[test]
@@ -3710,7 +4036,6 @@ mod tests {
             duration_sec: 1.0,
             has_system_audio: false,
             has_mic_audio: false,
-            markers: Vec::new(),
         });
         save_project_atomic(&project_file, &project).unwrap();
         if resolve_media_binary("ffmpeg").is_ok() {
@@ -3969,7 +4294,6 @@ mod tests {
             duration_sec: 2.0 / 30.0,
             has_system_audio: false,
             has_mic_audio: false,
-            markers: Vec::new(),
         });
         save_project_atomic(&project_file, &project).unwrap();
 
@@ -4177,7 +4501,6 @@ mod tests {
             duration_sec: 1.0,
             has_system_audio: true,
             has_mic_audio: false,
-            markers: Vec::new(),
         });
         let project_file = dir.join(PROJECT_FILE_NAME);
         save_project_atomic(&project_file, &project).unwrap();

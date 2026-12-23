@@ -97,6 +97,7 @@ impl RecordingClock {
         Some(raw_ns.saturating_sub(inner.total_paused_ns))
     }
 
+    #[allow(dead_code)]
     pub fn sample_pts_sec(&self, event_instant: Instant) -> Option<f64> {
         self.sample_pts_ns(event_instant)
             .map(|ns| ns as f64 / NS_PER_SEC)

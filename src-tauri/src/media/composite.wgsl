@@ -3,15 +3,18 @@
 struct SceneUniforms {
     // [out_w, out_h, scale_factor, show_background]
     canvas_info: vec4<f32>,
-    // [im00, im01, im10, im11] inverse camera 2x2 matrix
-    inv_cam_mat: vec4<f32>,
-    // [itx, ity, corner_radius, shadow_strength]
-    inv_cam_tr_card: vec4<f32>,
+    // 3x3 inverse homography rows packed in .xyz; .w packs corner_radius / shadow_strength / reserved
+    // inv_h0: [h00, h01, h02, corner_radius]
+    inv_h0: vec4<f32>,
+    // inv_h1: [h10, h11, h12, shadow_strength]
+    inv_h1: vec4<f32>,
+    // inv_h2: [h20, h21, h22, 0.0]
+    inv_h2: vec4<f32>,
     // [card_x, card_y, card_w, card_h]
     card_rect: vec4<f32>,
     // [video_x, video_y, video_w, video_h]
     video_rect: vec4<f32>,
-    // [header_h, frame_style (0=none,1=win11,2=browser), border_width_scaled, px_scale]
+    // [header_h, frame_style (0=none,1=win11,2=browser), border_width_scaled, reserved]
     frame_info: vec4<f32>,
     // background stops RGB
     bg_stop0: vec4<f32>,
@@ -250,16 +253,25 @@ fn apply_click_effect(
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let pos_px = in.pos.xy;
     let scale_factor = u.canvas_info.z;
-    let aa = max(0.5, u.frame_info.w * 0.75);
 
     // Layer 1: background
     var col = draw_background(pos_px);
 
-    // Layer 2: inverse camera transform -> card-space coordinate p
+    // Layer 2: 3x3 inverse homography perspective division -> card-space coordinate p
+    // Evaluate fwidth(p) in uniform control flow BEFORE any non-uniform branch (if hw <= 1e-4).
+    let pos_h = vec3<f32>(pos_px, 1.0);
+    let hw = dot(u.inv_h2.xyz, pos_h);
+    let safe_hw = select(1.0, hw, hw > 1e-4);
     let p = vec2<f32>(
-        u.inv_cam_mat.x * pos_px.x + u.inv_cam_mat.y * pos_px.y + u.inv_cam_tr_card.x,
-        u.inv_cam_mat.z * pos_px.x + u.inv_cam_mat.w * pos_px.y + u.inv_cam_tr_card.y,
-    );
+        dot(u.inv_h0.xyz, pos_h),
+        dot(u.inv_h1.xyz, pos_h),
+    ) / safe_hw;
+    let dp = fwidth(p);
+    let aa = clamp(max(dp.x, dp.y) * 0.75, 0.5, 4.0);
+
+    if (hw <= 1e-4) {
+        return vec4<f32>(col, 1.0);
+    }
 
     let card_x = u.card_rect.x;
     let card_y = u.card_rect.y;
@@ -267,8 +279,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let card_h = u.card_rect.w;
     let card_center = vec2<f32>(card_x + card_w * 0.5, card_y + card_h * 0.5);
     let card_half = vec2<f32>(card_w * 0.5, card_h * 0.5);
-    let corner_r = u.inv_cam_tr_card.z;
-    let shadow_strength = u.inv_cam_tr_card.w;
+    let corner_r = u.inv_h0.w;
+    let shadow_strength = u.inv_h1.w;
 
     // Layer 3a: analytic rounded card shadow
     if (shadow_strength > 0.001 && card_w > 0.0 && card_h > 0.0) {

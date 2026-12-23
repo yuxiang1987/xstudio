@@ -1,5 +1,6 @@
 // @ts-expect-error -- @types/bun is not installed in package.json.
 import { describe, expect, test } from 'bun:test';
+import { computeCardHomographyInverse, type Mat3 } from '../core/zoomInterpolator';
 import {
   BACKGROUND_STOPS,
   MIN_VISIBLE_CARD_EDGE_RATIO,
@@ -9,7 +10,12 @@ import {
   computeContainedRect,
   fitCardRect,
   renderCompositeFrame,
+  setCardLayerFactoryForTests,
 } from './compositeRenderer';
+import {
+  type PerspectiveWarpRenderer,
+  setPerspectiveRendererForTests,
+} from './perspectiveRenderer';
 
 describe('compositeRenderer pure helpers', () => {
   test('matches all 8 background gradient presets from prototype/index.html:951-960', () => {
@@ -264,5 +270,302 @@ describe('compositeRenderer pure helpers', () => {
     expect(fillRects[1]).toEqual({ style: '#0b0f17', x: 0, y: 0, w: 1280, h: 720 });
     // Inner border strokes with 2x width inside clip so visible inner thickness equals 6px at 720p reference scale.
     expect(strokes).toContainEqual({ style: '#3B82F6', width: 12 });
+  });
+
+  test('routes 2D scenes (with offsetX/offsetY) directly to Canvas2D without touching perspectiveRenderer', () => {
+    const translates: Array<[number, number]> = [];
+    let warpCallCount = 0;
+
+    const mockCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arcTo: () => {},
+      arc: () => {},
+      clip: () => {},
+      clearRect: () => {},
+      fillRect: () => {},
+      strokeRect: () => {},
+      drawImage: () => {},
+      createLinearGradient: () => ({ addColorStop: () => {} }),
+      translate: (x: number, y: number) => {
+        translates.push([x, y]);
+      },
+      transform: () => {},
+      scale: () => {},
+      rotate: () => {},
+      fill: () => {},
+      stroke: () => {},
+    } as unknown as Render2DContext;
+
+    const stubPerspective = {
+      isAvailable: () => true,
+      warp: () => {
+        warpCallCount += 1;
+        return null;
+      },
+    } as unknown as PerspectiveWarpRenderer;
+
+    setPerspectiveRendererForTests(stubPerspective);
+    try {
+      renderCompositeFrame(mockCtx, null, {
+        width: 1280,
+        height: 720,
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        appearance: {
+          backgroundId: 'ocean',
+          aspectRatio: '16:9',
+          padding: 54,
+          cornerRadius: 16,
+          shadowIntensity: 0,
+          frameStyle: 'none',
+          tilt3D: false,
+        },
+        zoom: {
+          scale: 1.5,
+          focus: { x: 0.5, y: 0.5 },
+          motionType: '2d',
+          rotateX: 0,
+          rotateY: 0,
+          rotateZ: 0,
+          offsetX: 0.1,
+          offsetY: -0.05,
+        },
+        cursor: null,
+      });
+
+      expect(warpCallCount).toBe(0);
+      // 1280 * 0.5 + 0.1 * 1280 = 768, 720 * 0.5 - 0.05 * 720 = 324
+      expect(translates[0]).toEqual([768, 324]);
+    } finally {
+      setPerspectiveRendererForTests(null);
+    }
+  });
+
+  test('routes 3D perspective scenes through reusable card layer + computeCardHomographyInverse + perspectiveRenderer', () => {
+    const mainEvents: string[] = [];
+    const mainDrawImages: Array<{ img: unknown; x: number; y: number }> = [];
+    const cardEvents: string[] = [];
+    const capturedWarps: Array<{ width: number; height: number; invH: Mat3 }> = [];
+    let cardLayerCreateCount = 0;
+
+    const makeMock2D = (events: string[], drawImages?: Array<{ img: unknown; x: number; y: number }>) =>
+      ({
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: 'high',
+        save: () => {},
+        restore: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        arcTo: () => {},
+        arc: () => {},
+        clip: () => {
+          events.push('clip');
+        },
+        clearRect: () => {
+          events.push('clearRect');
+        },
+        fillRect: () => {
+          events.push('fillRect');
+        },
+        strokeRect: () => {},
+        drawImage: (img: unknown, x: number, y: number) => {
+          events.push('drawImage');
+          drawImages?.push({ img, x, y });
+        },
+        createLinearGradient: () => {
+          events.push('gradient');
+          return { addColorStop: () => {} };
+        },
+        translate: () => {
+          events.push('translate');
+        },
+        transform: () => {},
+        scale: () => {},
+        rotate: () => {},
+        fill: () => {},
+        stroke: () => {},
+      }) as unknown as Render2DContext;
+
+    const mainCtx = makeMock2D(mainEvents, mainDrawImages);
+    const cardCtx = makeMock2D(cardEvents);
+    const fakeCardCanvas = { width: 1280, height: 720 } as unknown as HTMLCanvasElement;
+    const fakeWarpedCanvas = { width: 1280, height: 720 } as unknown as HTMLCanvasElement;
+
+    setCardLayerFactoryForTests(() => {
+      cardLayerCreateCount += 1;
+      return { canvas: fakeCardCanvas, ctx: cardCtx };
+    });
+    setPerspectiveRendererForTests({
+      isAvailable: () => true,
+      warp: (_src: TexImageSource, width: number, height: number, invH: Mat3) => {
+        capturedWarps.push({ width, height, invH });
+        return fakeWarpedCanvas;
+      },
+    } as unknown as PerspectiveWarpRenderer);
+
+    const scene: CompositeScene = {
+      width: 1280,
+      height: 720,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      appearance: {
+        backgroundId: 'violet',
+        aspectRatio: '16:9',
+        padding: 54,
+        cornerRadius: 16,
+        shadowIntensity: 0,
+        frameStyle: 'none',
+        tilt3D: false,
+      },
+      zoom: {
+        scale: 1.8,
+        focus: { x: 0.25, y: 0.3 },
+        motionType: '3d',
+        rotateX: -8,
+        rotateY: 14,
+        rotateZ: -1.2,
+        offsetX: 0.08,
+        offsetY: -0.04,
+      },
+      cursor: null,
+    };
+
+    try {
+      renderCompositeFrame(mainCtx, null, scene);
+      renderCompositeFrame(mainCtx, null, scene);
+
+      // Reuses single offscreen card layer canvas across frames.
+      expect(cardLayerCreateCount).toBe(1);
+      expect(capturedWarps.length).toBe(2);
+
+      // Background drawn on mainCtx, card layers drawn on offscreen cardCtx, warped result composited onto mainCtx.
+      expect(mainEvents).toContain('gradient');
+      expect(mainEvents).not.toContain('clip');
+      expect(cardEvents).toContain('clearRect');
+      expect(cardEvents).toContain('clip');
+      expect(mainDrawImages[0]).toEqual({ img: fakeWarpedCanvas, x: 0, y: 0 });
+
+      // Verify exact match with computeCardHomographyInverse using the same anchorX/anchorY clamping.
+      const card = fitCardRect(1280, 720, 1920, 1080, 54, 0);
+      const focusX = card.x + 0.25 * card.width;
+      const focusY = card.y + 0.3 * card.height;
+      const halfW = 1280 / (2 * 1.8);
+      const halfH = 720 / (2 * 1.8);
+      const anchorX = Math.min(Math.max(focusX, halfW), 1280 - halfW);
+      const anchorY = Math.min(Math.max(focusY, halfH), 720 - halfH);
+      const expectedInvH = computeCardHomographyInverse({
+        width: 1280,
+        height: 720,
+        scale: 1.8,
+        anchorX,
+        anchorY,
+        rotateX: -8,
+        rotateY: 14,
+        rotateZ: -1.2,
+        offsetX: 0.08,
+        offsetY: -0.04,
+      });
+
+      expect(capturedWarps[0].width).toBe(1280);
+      expect(capturedWarps[0].height).toBe(720);
+      expect(capturedWarps[0].invH).toEqual(expectedInvH);
+    } finally {
+      setPerspectiveRendererForTests(null);
+      setCardLayerFactoryForTests(null);
+    }
+  });
+
+  test('falls back safely to 2D affine transform when WebGL2 is unavailable for a 3D scene', () => {
+    const translates: Array<[number, number]> = [];
+    const rotations: number[] = [];
+    const scales: Array<[number, number]> = [];
+    let clipCount = 0;
+
+    const mockCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arcTo: () => {},
+      arc: () => {},
+      clip: () => {
+        clipCount += 1;
+      },
+      fillRect: () => {},
+      strokeRect: () => {},
+      drawImage: () => {},
+      createLinearGradient: () => ({ addColorStop: () => {} }),
+      translate: (x: number, y: number) => {
+        translates.push([x, y]);
+      },
+      transform: () => {},
+      scale: (x: number, y: number) => {
+        scales.push([x, y]);
+      },
+      rotate: (rad: number) => {
+        rotations.push(rad);
+      },
+      fill: () => {},
+      stroke: () => {},
+    } as unknown as Render2DContext;
+
+    // Default headless Bun environment has no WebGL2; must not throw and must render via 2D affine fallback.
+    setPerspectiveRendererForTests(null);
+    setCardLayerFactoryForTests(null);
+
+    renderCompositeFrame(mockCtx, null, {
+      width: 1280,
+      height: 720,
+      sourceWidth: 1920,
+      sourceHeight: 1080,
+      appearance: {
+        backgroundId: 'cobalt',
+        aspectRatio: '16:9',
+        padding: 54,
+        cornerRadius: 16,
+        shadowIntensity: 0,
+        frameStyle: 'none',
+        tilt3D: false,
+      },
+      zoom: {
+        scale: 1.6,
+        focus: { x: 0.5, y: 0.5 },
+        motionType: '3d',
+        rotateX: 12,
+        rotateY: -10,
+        rotateZ: 5,
+        offsetX: 0.05,
+        offsetY: 0,
+      },
+      cursor: null,
+    });
+
+    expect(clipCount).toBe(1);
+    expect(translates[0]).toEqual([704, 360]);
+    expect(rotations.length).toBe(1);
+    expect(rotations[0]).toBeCloseTo((5 * Math.PI) / 180, 6);
+    expect(scales).toContainEqual([1.6, 1.6]);
   });
 });

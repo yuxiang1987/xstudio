@@ -24,7 +24,6 @@ import {
   computeEditorHorizontalLayout,
   EDITOR_COMPACT_MONITOR_STAGE_WIDTH,
   EDITOR_SIDEBAR_AUTO_COLLAPSE_WIDTH,
-  findAdjacentMarker,
   formatTimecode,
   isEditableTarget,
   resolveEditorShortcut,
@@ -40,13 +39,12 @@ import {
 } from '../core/userPresets';
 import { PointerTrackEngine } from '../core/pointerTrack';
 import { computeZoomAnchorScrollLeft, TimelineMap } from '../core/timelineOps';
-import type { AppEventMap, AspectRatioPreset, Marker, ProjectSchema } from '../core/types';
-import { evaluateZoomState } from '../core/zoomInterpolator';
+import type { AppEventMap, AspectRatioPreset, ProjectSchema } from '../core/types';
+import { evaluateZoomMotionState } from '../core/zoomInterpolator';
 import { renderCompositeFrame } from '../renderer/compositeRenderer';
 import { PlaybackController } from '../renderer/playbackController';
 import { PreviewAudioMixer } from '../renderer/previewAudioMixer';
 import {
-  addMarkerAction,
   addZoomAction,
   applyProjectStep,
   beginProjectTransaction,
@@ -55,9 +53,8 @@ import {
   deleteSelectedAction,
   getEditorState,
   redoAction,
-  removeMarkerAction,
   removeZoomByIdAction,
-  renameMarkerAction,
+  setDefaultZoomMotionType,
   setInspectorRoute,
   setIsExportOpen,
   setIsPlaying,
@@ -116,6 +113,7 @@ export function EditorMainWindow() {
   const isExportOpen = useEditorStore((s) => s.isExportOpen);
   const theme = useEditorStore((s) => s.theme);
   const previewQuality = useEditorStore((s) => s.previewQuality);
+  const defaultZoomMotionType = useEditorStore((s) => s.defaultZoomMotionType);
   const canUndo = useEditorStore((s) => s.canUndo);
   const canRedo = useEditorStore((s) => s.canRedo);
   const toast = useEditorStore((s) => s.toast);
@@ -326,7 +324,7 @@ export function EditorMainWindow() {
           currentProject.cursor,
         )
       : null;
-    const zoomState = evaluateZoomState(
+    const zoomState = evaluateZoomMotionState(
       currentProject.zooms,
       outputTime,
       pointerEval?.position ?? null,
@@ -338,7 +336,16 @@ export function EditorMainWindow() {
       sourceWidth: currentProject.sourceMedia.width || canvas.width,
       sourceHeight: currentProject.sourceMedia.height || canvas.height,
       appearance: currentProject.appearance,
-      zoom: { scale: zoomState.scale, focus: zoomState.focus },
+      zoom: {
+        scale: zoomState.scale,
+        focus: zoomState.focus,
+        motionType: zoomState.motionType,
+        rotateX: zoomState.rotateX,
+        rotateY: zoomState.rotateY,
+        rotateZ: zoomState.rotateZ,
+        offsetX: zoomState.offsetX,
+        offsetY: zoomState.offsetY,
+      },
       outputTimeSec: outputTime,
       cursor:
         pointerEval && pointerEval.inBounds
@@ -549,7 +556,9 @@ export function EditorMainWindow() {
           }
         }
         if (track) {
-          const zooms = planAutoZooms(track, nextProject.clips);
+          const zooms = planAutoZooms(track, nextProject.clips, {
+            motionType: getEditorState().defaultZoomMotionType,
+          });
           nextProject = { ...nextProject, zooms };
         }
         await ipcClient
@@ -590,15 +599,7 @@ export function EditorMainWindow() {
     }
   }, []);
 
-  const handleAddMarker = useCallback(() => {
-    const next = addMarkerAction(currentTimeRef.current);
-    if (next) {
-      persistProject(next);
-      showToast('已在当前播放头添加标记', 1500);
-    }
-  }, [persistProject]);
-
-  // Listen to backend open-project and global add-marker events.
+  // Listen to backend open-project events.
   useEffect(() => {
     let active = true;
     const unlisteners: (() => void)[] = [];
@@ -614,23 +615,6 @@ export function EditorMainWindow() {
         );
         if (active) unlisteners.push(u1);
         else u1();
-
-        const u2 = await listen<AppEventMap['editor://shortcut-add-marker']>(
-          'editor://shortcut-add-marker',
-          () => {
-            if (!active) return;
-            const st = getEditorState();
-            if (st.project && !st.isExportOpen) {
-              const next = addMarkerAction(currentTimeRef.current);
-              if (next) {
-                persistProject(next);
-                showToast('已通过全局热键添加标记', 1500);
-              }
-            }
-          },
-        );
-        if (active) unlisteners.push(u2);
-        else u2();
       } catch (err) {
         if (active) {
           showToast(`事件监听注册失败: ${getErrorMessage(err)}`);
@@ -643,7 +627,7 @@ export function EditorMainWindow() {
       active = false;
       for (const fn of unlisteners) fn();
     };
-  }, [openProjectByPath, persistProject]);
+  }, [openProjectByPath]);
 
   const handleOpenDialog = async () => {
     try {
@@ -734,9 +718,44 @@ export function EditorMainWindow() {
     persistProject(deleteSelectedAction());
   }, [persistProject]);
 
+  const syncPlayheadIntoZoom = useCallback(
+    (zoom: { startTime: number; endTime: number } | undefined) => {
+      if (!zoom || zoom.endTime <= zoom.startTime) {
+        return;
+      }
+      const cur = currentTimeRef.current;
+      const edgeEps = Math.min(0.01, (zoom.endTime - zoom.startTime) * 0.25);
+      if (cur <= zoom.startTime + edgeEps || cur >= zoom.endTime - edgeEps) {
+        handleUserSeek((zoom.startTime + zoom.endTime) * 0.5);
+      }
+    },
+    [handleUserSeek],
+  );
+
+  const handleTimelineSelect = useCallback(
+    (nextSelection: Parameters<typeof setSelection>[0]) => {
+      setSelection(nextSelection);
+      if (nextSelection?.kind === 'zoom') {
+        const targetZoom = getEditorState().project?.zooms.find(
+          (z) => z.id === nextSelection.id,
+        );
+        syncPlayheadIntoZoom(targetZoom);
+      }
+    },
+    [syncPlayheadIntoZoom],
+  );
+
   const handleAddZoom = useCallback(() => {
-    persistProject(addZoomAction(currentTimeRef.current));
-  }, [persistProject]);
+    const nextProject = addZoomAction(currentTimeRef.current);
+    persistProject(nextProject);
+    const activeSelection = getEditorState().selection;
+    if (activeSelection?.kind === 'zoom') {
+      const targetZoom = (nextProject ?? getEditorState().project)?.zooms.find(
+        (z) => z.id === activeSelection.id,
+      );
+      syncPlayheadIntoZoom(targetZoom);
+    }
+  }, [persistProject, syncPlayheadIntoZoom]);
 
   const handleUndo = useCallback(() => {
     persistProject(undoAction());
@@ -767,27 +786,14 @@ export function EditorMainWindow() {
       showToast('当前工程缺少光标轨迹，无法自动规划缩放');
       return;
     }
-    const zooms = planAutoZooms(st.pointerTrack, st.project.clips);
+    const zooms = planAutoZooms(st.pointerTrack, st.project.clips, {
+      motionType: st.defaultZoomMotionType,
+    });
     handleApplyStep((prev) => ({ ...prev, zooms }));
     showToast(
       zooms.length > 0 ? `已重新规划 ${zooms.length} 个运镜缩放块` : '未检测到有效点击，已清空缩放块',
     );
   }, [handleApplyStep]);
-
-  const handleJumpMarker = useCallback(
-    (direction: 'prev' | 'next') => {
-      const currentProject = getEditorState().project;
-      if (!currentProject) return;
-      const target = findAdjacentMarker(currentProject.markers, currentTimeRef.current, direction);
-      if (target) {
-        setSelection({ kind: 'marker', id: target.id });
-        handleUserSeek(target.time);
-      } else {
-        showToast(direction === 'prev' ? '已位于首个标记之前' : '之后没有更多标记', 1400);
-      }
-    },
-    [handleUserSeek],
-  );
 
   const handleSaveUserPreset = () => {
     const current = getEditorState().project;
@@ -875,9 +881,6 @@ export function EditorMainWindow() {
         case 'toggleRazor':
           setTool(getEditorState().tool === 'razor' ? 'select' : 'razor');
           break;
-        case 'addMarker':
-          handleAddMarker();
-          break;
         case 'deleteSelected':
           handleDeleteSelected();
           break;
@@ -887,7 +890,6 @@ export function EditorMainWindow() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    handleAddMarker,
     handleDeleteSelected,
     handleRedo,
     handleTogglePlay,
@@ -1201,21 +1203,10 @@ export function EditorMainWindow() {
           open={sidebarOpen}
           overlay={horizontalLayout.sidebarOverlay}
           segments={timelineMap.segments}
-          markers={project?.markers ?? []}
           selection={selection}
           onSelectClip={(clipId, outputStart) => {
             setSelection({ kind: 'clip', id: clipId });
             handleUserSeek(outputStart);
-          }}
-          onSelectMarker={(marker: Marker) => {
-            setSelection({ kind: 'marker', id: marker.id });
-            handleUserSeek(marker.time);
-          }}
-          onRenameMarker={(markerId, label) => {
-            persistProject(renameMarkerAction(markerId, label));
-          }}
-          onDeleteMarker={(markerId) => {
-            persistProject(removeMarkerAction(markerId));
           }}
           onCloseOverlay={() => setSidebarOpen(false)}
         />
@@ -1317,23 +1308,6 @@ export function EditorMainWindow() {
                     <button
                       type="button"
                       className="monitor-btn"
-                      data-active={project.appearance.tilt3D}
-                      onClick={() =>
-                        handleApplyStep((prev) => ({
-                          ...prev,
-                          appearance: { ...prev.appearance, tilt3D: !prev.appearance.tilt3D },
-                        }))
-                      }
-                      aria-label="屏幕 3D 透视"
-                      title="屏幕 3D 透视"
-                    >
-                      <span aria-hidden="true">◇</span>
-                      {!compactMonitor ? <span>3D 透视</span> : null}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="monitor-btn"
                       onClick={handleAddZoom}
                       aria-label="在播放头添加缩放块"
                       title="在播放头添加缩放块"
@@ -1346,30 +1320,12 @@ export function EditorMainWindow() {
                   <div className="monitor-zone monitor-zone-center">
                     <button
                       type="button"
-                      className="editor-icon-btn"
-                      onClick={() => handleJumpMarker('prev')}
-                      aria-label="上一标记"
-                      title="上一标记"
-                    >
-                      ⏮
-                    </button>
-                    <button
-                      type="button"
                       className="monitor-play-btn"
                       onClick={handleTogglePlay}
                       aria-label={isPlaying ? '暂停' : '播放'}
                       title={isPlaying ? '暂停 (Space)' : '播放 (Space)'}
                     >
                       {isPlaying ? '❚❚' : '▶'}
-                    </button>
-                    <button
-                      type="button"
-                      className="editor-icon-btn"
-                      onClick={() => handleJumpMarker('next')}
-                      aria-label="下一标记"
-                      title="下一标记"
-                    >
-                      ⏭
                     </button>
                   </div>
 
@@ -1433,8 +1389,10 @@ export function EditorMainWindow() {
           route={inspectorRoute}
           width={horizontalLayout.effectiveInspectorWidth}
           resizable={horizontalLayout.inspectorResizable}
+          defaultZoomMotionType={defaultZoomMotionType}
           onWidthChange={setInspectorWidth}
           onRouteChange={setInspectorRoute}
+          onDefaultZoomMotionTypeChange={setDefaultZoomMotionType}
           onBeginTransaction={beginProjectTransaction}
           onUpdateLive={updateProjectLive}
           onCommitTransaction={handleCommitTransaction}
@@ -1474,12 +1432,11 @@ export function EditorMainWindow() {
         onSplitAtPlayhead={handleSplitAtPlayhead}
         onSplitClipAt={handleSplitClipAt}
         onDeleteSelected={handleDeleteSelected}
-        onAddMarker={handleAddMarker}
         onSetViewMode={setTimelineViewMode}
         onToggleSnap={toggleSnap}
         onAutoPlanZooms={handleAutoPlanZooms}
         onZoomChange={handleTimelineZoomChange}
-        onSelect={setSelection}
+        onSelect={handleTimelineSelect}
         onSeek={handleUserSeek}
         onBeginTransaction={beginProjectTransaction}
         onUpdateLive={updateProjectLive}

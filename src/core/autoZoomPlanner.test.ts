@@ -224,6 +224,27 @@ describe('autoZoomPlanner', () => {
       expect(zoom.endTime - zoom.startTime).toBeGreaterThanOrEqual(0.6);
     }
   });
+
+  test('inherits default motionType option (2d by default, 3d with default spatial parameters)', () => {
+    const track = makeTrack([makeClick(3.0, 0.5, 0.5)]);
+
+    const zooms2D = planAutoZooms(track, [fullClip]);
+    expect(zooms2D).toHaveLength(1);
+    expect(zooms2D[0].motionType).toBe('2d');
+
+    const zooms3D = planAutoZooms(track, [fullClip], { motionType: '3d' });
+    expect(zooms3D).toHaveLength(1);
+    expect(zooms3D[0]).toMatchObject({
+      motionType: '3d',
+      intensity: 'default',
+      tiltPreset: 'auto',
+      rotateX: 0,
+      rotateY: 0,
+      rotateZ: 0,
+      offsetX: 0,
+      offsetY: 0,
+    });
+  });
 });
 
 describe('zoomInterpolator & BoundedLruCache', () => {

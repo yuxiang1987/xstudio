@@ -34,7 +34,7 @@ export function RecordDoneCard({
   return (
     <section className="recorder-done-card" aria-label="录制完成摘要">
       <div className="recorder-row" data-tauri-drag-region>
-        <h2 className="recorder-done-title" style={{ flex: 1 }}>
+        <h2 className="recorder-done-title" style={{ flex: 1 }} data-tauri-drag-region>
           录制完成
         </h2>
         <button
@@ -79,10 +79,6 @@ export function RecordDoneCard({
         <div className="recorder-done-stat">
           <span className="recorder-done-label">点击次数</span>
           <span className="recorder-done-value tabular-nums">{summary.clickCount} 次</span>
-        </div>
-        <div className="recorder-done-stat">
-          <span className="recorder-done-label">手动标记</span>
-          <span className="recorder-done-value tabular-nums">{summary.liveMarkerCount} 个</span>
         </div>
       </div>
 

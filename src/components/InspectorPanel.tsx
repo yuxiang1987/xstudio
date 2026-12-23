@@ -10,12 +10,21 @@ import {
   type InspectorRoute,
   type InspectorSection,
 } from '../core/editorWorkbench';
+import {
+  buildZoomMotionSwitchPatch,
+  computeClampedTransitionDuration,
+  convertAllZoomsMotionType,
+  ZOOM_SPEED_PRESETS,
+} from '../core/timelineOps';
 import type {
   CursorClickEffect,
   CursorRenderStyle,
   FrameStyle,
+  Motion3DIntensity,
+  Motion3DTiltPreset,
   ProjectSchema,
   ZoomEasing,
+  ZoomMotionType,
 } from '../core/types';
 import {
   BACKGROUND_STOPS,
@@ -167,13 +176,34 @@ const ZOOM_EASING_LABELS: Record<ZoomEasing, string> = {
   linear: '线性',
 };
 
+const MOTION_3D_INTENSITY_OPTIONS: readonly {
+  id: Motion3DIntensity;
+  label: string;
+  angleLabel: string;
+}[] = [
+  { id: 'subtle', label: '柔和', angleLabel: '±7°' },
+  { id: 'default', label: '默认', angleLabel: '±13°' },
+  { id: 'strong', label: '强烈', angleLabel: '±20°' },
+];
+
+const MOTION_3D_TILT_OPTIONS: readonly { id: Motion3DTiltPreset; label: string }[] = [
+  { id: 'auto', label: '自动视角' },
+  { id: 'left', label: '左倾' },
+  { id: 'right', label: '右倾' },
+  { id: 'top', label: '俯视' },
+  { id: 'bottom', label: '仰视' },
+  { id: 'custom', label: '自定义' },
+];
+
 export interface InspectorPanelProps {
   project: ProjectSchema | null;
   route: InspectorRoute;
   width: number;
   resizable: boolean;
+  defaultZoomMotionType: ZoomMotionType;
   onWidthChange: (next: number) => void;
   onRouteChange: (next: InspectorRoute) => void;
+  onDefaultZoomMotionTypeChange: (next: ZoomMotionType) => void;
   onBeginTransaction: () => void;
   onUpdateLive: (updater: (prev: ProjectSchema) => ProjectSchema) => void;
   onCommitTransaction: () => void;
@@ -234,8 +264,10 @@ export function InspectorPanel({
   route,
   width,
   resizable,
+  defaultZoomMotionType,
   onWidthChange,
   onRouteChange,
+  onDefaultZoomMotionTypeChange,
   onBeginTransaction,
   onUpdateLive,
   onCommitTransaction,
@@ -757,20 +789,60 @@ export function InspectorPanel({
           </div>
         );
 
-      case 'zoom':
+      case 'zoom': {
+        const count3D = p.zooms.filter((z) => (z.motionType ?? '2d') === '3d').length;
+        const count2D = p.zooms.length - count3D;
         return (
           <div className="inspector-fields">
-            <EditorToggle
-              label="屏幕 3D 透视"
-              checked={p.appearance.tilt3D}
-              onChange={(tilt3D) =>
-                onApplyStep((prev) => ({ ...prev, appearance: { ...prev.appearance, tilt3D } }))
-              }
-            />
+            <div className="inspector-field-group">
+              <span className="inspector-field-title">自动规划默认风格</span>
+              <div className="segmented-control">
+                <button
+                  type="button"
+                  className="segmented-item"
+                  data-active={defaultZoomMotionType === '2d'}
+                  onClick={() => onDefaultZoomMotionTypeChange('2d')}
+                >
+                  2D 平面
+                </button>
+                <button
+                  type="button"
+                  className="segmented-item"
+                  data-active={defaultZoomMotionType === '3d'}
+                  onClick={() => onDefaultZoomMotionTypeChange('3d')}
+                >
+                  3D 空间
+                </button>
+              </div>
+            </div>
+
+            <div className="inspector-field-group">
+              <span className="inspector-field-title">批量切换全部片段</span>
+              <div className="inspector-btn-row">
+                <button
+                  type="button"
+                  className="recorder-btn"
+                  disabled={p.zooms.length === 0}
+                  onClick={() => onApplyStep((prev) => convertAllZoomsMotionType(prev, '2d'))}
+                >
+                  全部转为 2D
+                </button>
+                <button
+                  type="button"
+                  className="recorder-btn"
+                  disabled={p.zooms.length === 0}
+                  onClick={() => onApplyStep((prev) => convertAllZoomsMotionType(prev, '3d'))}
+                >
+                  全部转为 3D
+                </button>
+              </div>
+            </div>
 
             <div className="inspector-info-row">
               <span className="inspector-field-title">当前缩放块</span>
-              <span className="font-mono">{p.zooms.length} 段</span>
+              <span className="font-mono tabular-nums">
+                {p.zooms.length} 段（2D {count2D} / 3D {count3D}）
+              </span>
             </div>
 
             <button
@@ -782,10 +854,11 @@ export function InspectorPanel({
             </button>
 
             <p className="inspector-hint">
-              点击时间线缩放轨上的缩放块可进入单段参数设置，拖拽其左右边缘可调整起止时间。
+              点击时间线缩放轨上的缩放块可进入单段 2D / 3D 参数设置，拖拽其左右边缘可调整起止时间。
             </p>
           </div>
         );
+      }
     }
   };
 
@@ -793,6 +866,30 @@ export function InspectorPanel({
     if (!activeZoom) {
       return <p className="inspector-hint">当前缩放块已不存在。</p>;
     }
+    const motionType: ZoomMotionType = activeZoom.motionType ?? '2d';
+    const is3D = motionType === '3d';
+    const intensity: Motion3DIntensity = activeZoom.intensity ?? 'default';
+    const tiltPreset: Motion3DTiltPreset = activeZoom.tiltPreset ?? 'auto';
+    const rotateX = activeZoom.rotateX ?? 0;
+    const rotateY = activeZoom.rotateY ?? 0;
+    const rotateZ = activeZoom.rotateZ ?? 0;
+    const offsetX = activeZoom.offsetX ?? 0;
+    const offsetY = activeZoom.offsetY ?? 0;
+    const activeSpeedPresetId =
+      ZOOM_SPEED_PRESETS.find(
+        (preset) =>
+          Math.abs(activeZoom.enterDuration - preset.durationSec) < 0.005 &&
+          Math.abs(activeZoom.exitDuration - preset.durationSec) < 0.005,
+      )?.id ??
+      ZOOM_SPEED_PRESETS.find((preset) => {
+        const clamped = computeClampedTransitionDuration(activeZoom, preset.durationSec);
+        return (
+          Math.abs(activeZoom.enterDuration - clamped) < 0.005 &&
+          Math.abs(activeZoom.exitDuration - clamped) < 0.005
+        );
+      })?.id ??
+      null;
+
     const updateZoomLive = (patch: Partial<typeof activeZoom>) =>
       onUpdateLive((prev) => ({
         ...prev,
@@ -804,20 +901,45 @@ export function InspectorPanel({
         zooms: prev.zooms.map((z) => (z.id === activeZoom.id ? { ...z, ...patch } : z)),
       }));
 
+    const formatSignedDeg = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}°`;
+    const formatSignedPct = (v: number) => `${v > 0 ? '+' : ''}${Math.round(v * 100)}%`;
+
     return (
       <div className="inspector-fields">
-        <div className="inspector-info-row font-mono">
+        <div className="inspector-info-row font-mono tabular-nums">
           <span>
             {formatTimecode(activeZoom.startTime)} — {formatTimecode(activeZoom.endTime)}
           </span>
           <span>{(activeZoom.endTime - activeZoom.startTime).toFixed(2)}s</span>
         </div>
 
+        <div className="inspector-field-group">
+          <span className="inspector-field-title">运镜模式</span>
+          <div className="segmented-control">
+            <button
+              type="button"
+              className="segmented-item"
+              data-active={!is3D}
+              onClick={() => updateZoomStep(buildZoomMotionSwitchPatch(activeZoom, '2d'))}
+            >
+              2D 平面
+            </button>
+            <button
+              type="button"
+              className="segmented-item"
+              data-active={is3D}
+              onClick={() => updateZoomStep(buildZoomMotionSwitchPatch(activeZoom, '3d'))}
+            >
+              3D 空间
+            </button>
+          </div>
+        </div>
+
         <EditorSlider
           label="放大倍率"
           value={activeZoom.scale}
-          min={1.15}
-          max={2.5}
+          min={1.0}
+          max={4.0}
           step={0.05}
           decimals={2}
           formatValue={(v) => `${v.toFixed(2)}×`}
@@ -829,7 +951,38 @@ export function InspectorPanel({
         />
 
         <div className="inspector-field-group">
-          <span className="inspector-field-title">焦点模式</span>
+          <div className="inspector-field-head">
+            <span className="inspector-field-title">过渡速度</span>
+            <span className="inspector-field-meta font-mono tabular-nums">
+              {activeZoom.enterDuration.toFixed(2)}s
+            </span>
+          </div>
+          <div className="inspector-preset-grid-4">
+            {ZOOM_SPEED_PRESETS.map((preset) => {
+              const clamped = computeClampedTransitionDuration(activeZoom, preset.durationSec);
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="inspector-preset-btn"
+                  data-active={activeSpeedPresetId === preset.id}
+                  title={`推入与拉出 ${clamped.toFixed(2)}s（受片段时长 45% 钳制）`}
+                  onClick={() =>
+                    updateZoomStep({ enterDuration: clamped, exitDuration: clamped })
+                  }
+                >
+                  <span>{preset.label}</span>
+                  <span className="inspector-preset-sub font-mono tabular-nums">
+                    {preset.durationSec.toFixed(2)}s
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="inspector-field-group">
+          <span className="inspector-field-title">控制方式</span>
           <div className="segmented-control">
             <button
               type="button"
@@ -845,7 +998,7 @@ export function InspectorPanel({
               data-active={activeZoom.mode === 'fixed'}
               onClick={() => updateZoomStep({ mode: 'fixed' })}
             >
-              固定焦点
+              手动控制
             </button>
           </div>
         </div>
@@ -854,12 +1007,133 @@ export function InspectorPanel({
           <div className="inspector-focus-box">
             <div className="inspector-info-row">
               <span className="inspector-field-title">焦点坐标</span>
-              <span className="font-mono">
+              <span className="font-mono tabular-nums">
                 X {Math.round(activeZoom.focus.x * 100)}% · Y {Math.round(activeZoom.focus.y * 100)}%
               </span>
             </div>
             <p className="inspector-hint">可在中央画布上直接按住拖拽调整固定焦点位置。</p>
           </div>
+        ) : null}
+
+        {is3D && activeZoom.mode === 'fixed' ? (
+          <>
+            <EditorSlider
+              label="水平偏移"
+              value={offsetX}
+              min={-0.35}
+              max={0.35}
+              step={0.01}
+              displayScale={100}
+              decimals={0}
+              formatValue={formatSignedPct}
+              onDragStart={onBeginTransaction}
+              onDragEnd={onCommitTransaction}
+              onChange={(nextOffsetX) => updateZoomLive({ offsetX: nextOffsetX })}
+              onCommit={(nextOffsetX) => updateZoomStep({ offsetX: nextOffsetX })}
+              onPillUpdate={onPillUpdate}
+            />
+            <EditorSlider
+              label="垂直偏移"
+              value={offsetY}
+              min={-0.35}
+              max={0.35}
+              step={0.01}
+              displayScale={100}
+              decimals={0}
+              formatValue={formatSignedPct}
+              onDragStart={onBeginTransaction}
+              onDragEnd={onCommitTransaction}
+              onChange={(nextOffsetY) => updateZoomLive({ offsetY: nextOffsetY })}
+              onCommit={(nextOffsetY) => updateZoomStep({ offsetY: nextOffsetY })}
+              onPillUpdate={onPillUpdate}
+            />
+          </>
+        ) : null}
+
+        {is3D ? (
+          <>
+            <div className="inspector-field-group">
+              <span className="inspector-field-title">效果强度</span>
+              <div className="segmented-control">
+                {MOTION_3D_INTENSITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="segmented-item"
+                    data-active={intensity === opt.id}
+                    title={`${opt.label}（最大倾角 ${opt.angleLabel}）`}
+                    onClick={() => updateZoomStep({ intensity: opt.id })}
+                  >
+                    {opt.label} {opt.angleLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="inspector-field-group">
+              <span className="inspector-field-title">视角倾角预设</span>
+              <div className="cursor-effect-grid">
+                {MOTION_3D_TILT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="cursor-effect-btn"
+                    data-active={tiltPreset === opt.id}
+                    onClick={() => updateZoomStep({ tiltPreset: opt.id })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {tiltPreset === 'custom' ? (
+              <>
+                <EditorSlider
+                  label="X 轴俯仰"
+                  value={rotateX}
+                  min={-25}
+                  max={25}
+                  step={0.5}
+                  decimals={1}
+                  formatValue={formatSignedDeg}
+                  onDragStart={onBeginTransaction}
+                  onDragEnd={onCommitTransaction}
+                  onChange={(nextRotateX) => updateZoomLive({ rotateX: nextRotateX })}
+                  onCommit={(nextRotateX) => updateZoomStep({ rotateX: nextRotateX })}
+                  onPillUpdate={onPillUpdate}
+                />
+                <EditorSlider
+                  label="Y 轴偏航"
+                  value={rotateY}
+                  min={-25}
+                  max={25}
+                  step={0.5}
+                  decimals={1}
+                  formatValue={formatSignedDeg}
+                  onDragStart={onBeginTransaction}
+                  onDragEnd={onCommitTransaction}
+                  onChange={(nextRotateY) => updateZoomLive({ rotateY: nextRotateY })}
+                  onCommit={(nextRotateY) => updateZoomStep({ rotateY: nextRotateY })}
+                  onPillUpdate={onPillUpdate}
+                />
+                <EditorSlider
+                  label="Z 轴滚转"
+                  value={rotateZ}
+                  min={-15}
+                  max={15}
+                  step={0.5}
+                  decimals={1}
+                  formatValue={formatSignedDeg}
+                  onDragStart={onBeginTransaction}
+                  onDragEnd={onCommitTransaction}
+                  onChange={(nextRotateZ) => updateZoomLive({ rotateZ: nextRotateZ })}
+                  onCommit={(nextRotateZ) => updateZoomStep({ rotateZ: nextRotateZ })}
+                  onPillUpdate={onPillUpdate}
+                />
+              </>
+            ) : null}
+          </>
         ) : null}
 
         <div className="inspector-field-group">
@@ -923,7 +1197,7 @@ export function InspectorPanel({
               ‹
             </button>
             <h2 className="inspector-subtitle">
-              {route.kind === 'section' ? SECTION_TITLES[route.section] : '缩放片段设置'}
+              {route.kind === 'section' ? SECTION_TITLES[route.section] : '运镜片段设置'}
             </h2>
             {route.kind === 'section' ? <span className="inspector-scope-pill">全片</span> : null}
           </>

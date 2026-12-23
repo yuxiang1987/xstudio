@@ -102,6 +102,53 @@ export function resolveExportDimensions(
   return { width, height };
 }
 
+export type GifResolution = '480p' | '720p' | '1080p';
+
+const GIF_RESOLUTION_MATRIX: Record<
+  GifResolution,
+  Record<Exclude<AspectRatioPreset, 'auto'>, readonly [number, number]>
+> = {
+  '480p': {
+    '16:9': [854, 480],
+    '9:16': [480, 854],
+    '1:1': [480, 480],
+    '4:3': [640, 480],
+  },
+  '720p': {
+    '16:9': [1280, 720],
+    '9:16': [720, 1280],
+    '1:1': [720, 720],
+    '4:3': [960, 720],
+  },
+  '1080p': {
+    '16:9': [1920, 1080],
+    '9:16': [1080, 1920],
+    '1:1': [1080, 1080],
+    '4:3': [1440, 1080],
+  },
+};
+
+const AUTO_GIF_BOUNDS: Record<GifResolution, { maxLong: number; maxShort: number }> = {
+  '480p': { maxLong: 854, maxShort: 480 },
+  '720p': { maxLong: 1280, maxShort: 720 },
+  '1080p': { maxLong: 1920, maxShort: 1080 },
+};
+
+export function resolveGifExportDimensions(
+  resolution: GifResolution,
+  aspectRatio: AspectRatioPreset,
+  sourceDims?: Readonly<CanvasDimensions> | null,
+): CanvasDimensions {
+  if (aspectRatio === 'auto') {
+    const bounds = AUTO_GIF_BOUNDS[resolution];
+    const sw = sourceDims && sourceDims.width > 0 ? sourceDims.width : 1280;
+    const sh = sourceDims && sourceDims.height > 0 ? sourceDims.height : 720;
+    return fitEvenDimensionsByRatio(sw, sh, bounds.maxLong, bounds.maxShort);
+  }
+  const [width, height] = GIF_RESOLUTION_MATRIX[resolution][aspectRatio];
+  return { width, height };
+}
+
 export function easeInOutCubic(progress: number): number {
   const u = clamp(progress, 0, 1);
   return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;

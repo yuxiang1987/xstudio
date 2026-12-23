@@ -32,7 +32,6 @@ function makeProject(): ProjectSchema {
       hasMicAudio: false,
     },
     clips: [{ id: 'c1', label: 'A', sourceStart: 0, sourceEnd: 0.2 }],
-    markers: [],
     zooms: [],
     appearance: {
       backgroundId: 'ocean',

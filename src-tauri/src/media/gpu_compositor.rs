@@ -9,9 +9,9 @@ use tiny_skia::{
 };
 
 use crate::media::scene_eval::{
-    compute_contained_rect, compute_inverse_camera_transform, fit_card_rect, get_raw_header_height,
-    parse_hex_color, FrameSceneParams, MAX_BORDER_WIDTH, REFERENCE_PADDING_WIDTH,
-    REFERENCE_SHORT_EDGE,
+    compute_contained_rect, compute_inverse_camera_homography, fit_card_rect,
+    get_raw_header_height, parse_hex_color, FrameSceneParams, MAX_BORDER_WIDTH,
+    REFERENCE_PADDING_WIDTH, REFERENCE_SHORT_EDGE,
 };
 use crate::project::schema::{
     AppearanceConfig, BackgroundPresetId, CursorClickEffect, CursorKind, CursorRenderStyle,
@@ -30,8 +30,9 @@ const CURSOR_RASTER_SCALE: f32 = CURSOR_CELL_SIZE as f32 / (CURSOR_LOGICAL_HALF 
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SceneUniforms {
     canvas_info: [f32; 4],
-    inv_cam_mat: [f32; 4],
-    inv_cam_tr_card: [f32; 4],
+    inv_h0: [f32; 4],
+    inv_h1: [f32; 4],
+    inv_h2: [f32; 4],
     card_rect: [f32; 4],
     video_rect: [f32; 4],
     frame_info: [f32; 4],
@@ -883,7 +884,7 @@ impl GpuExportCompositor {
             scene.source_height as f64,
         );
 
-        let (inv_mat, inv_tr) = compute_inverse_camera_transform(
+        let inv_h = compute_inverse_camera_homography(
             w,
             h,
             appearance,
@@ -891,7 +892,6 @@ impl GpuExportCompositor {
             card,
             scene.output_time_sec,
         );
-        let px_scale = (inv_mat[0].hypot(inv_mat[2]) + inv_mat[1].hypot(inv_mat[3])) * 0.5;
 
         let corner_radius = (appearance.corner_radius.max(0.0) * scale_factor) as f32;
         let shadow_strength = if show_bg {
@@ -960,8 +960,9 @@ impl GpuExportCompositor {
                 scale_factor as f32,
                 if show_bg { 1.0 } else { 0.0 },
             ],
-            inv_cam_mat: inv_mat,
-            inv_cam_tr_card: [inv_tr[0], inv_tr[1], corner_radius, shadow_strength],
+            inv_h0: [inv_h[0] as f32, inv_h[1] as f32, inv_h[2] as f32, corner_radius],
+            inv_h1: [inv_h[3] as f32, inv_h[4] as f32, inv_h[5] as f32, shadow_strength],
+            inv_h2: [inv_h[6] as f32, inv_h[7] as f32, inv_h[8] as f32, 0.0],
             card_rect: [
                 card.x as f32,
                 card.y as f32,
@@ -974,7 +975,7 @@ impl GpuExportCompositor {
                 video_rect.width as f32,
                 video_rect.height as f32,
             ],
-            frame_info: [header_h as f32, frame_style_f, border_w_scaled, px_scale],
+            frame_info: [header_h as f32, frame_style_f, border_w_scaled, 0.0],
             bg_stop0: [s0[0], s0[1], s0[2], 1.0],
             bg_stop1: [s1[0], s1[1], s1[2], 1.0],
             bg_stop2: [s2[0], s2[1], s2[2], 1.0],
@@ -1125,8 +1126,31 @@ impl GpuExportCompositor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::scene_eval::EvaluatedZoomState;
-    use crate::project::schema::{AspectRatioPreset, NormalizedPoint};
+    use crate::media::scene_eval::{
+        compute_card_homography, project_point_by_homography, CardHomographyParams,
+        EvaluatedZoomMotionState,
+    };
+    use crate::project::schema::{AspectRatioPreset, NormalizedPoint, ZoomMotionType};
+
+    fn make_2d_zoom(scale: f64, focus: NormalizedPoint) -> EvaluatedZoomMotionState {
+        EvaluatedZoomMotionState {
+            scale,
+            focus,
+            progress: if scale > 1.0 { 1.0 } else { 0.0 },
+            motion_type: ZoomMotionType::TwoD,
+            rotate_x: 0.0,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        }
+    }
+
+    #[test]
+    fn scene_uniforms_is_16_byte_aligned() {
+        assert_eq!(std::mem::size_of::<SceneUniforms>() % 16, 0);
+        assert_eq!(std::mem::size_of::<SceneUniforms>(), 14 * 16);
+    }
 
     #[test]
     fn gpu_compositor_renders_valid_nv12_frame() {
@@ -1152,10 +1176,7 @@ mod tests {
             source_width: 640,
             source_height: 360,
             output_time_sec: 0.5,
-            zoom: EvaluatedZoomState {
-                scale: 1.2,
-                focus: NormalizedPoint { x: 0.5, y: 0.5 },
-            },
+            zoom: make_2d_zoom(1.2, NormalizedPoint { x: 0.5, y: 0.5 }),
             cursor: None,
         };
 
@@ -1167,10 +1188,242 @@ mod tests {
 
         // Verify Y plane values are strictly within BT.709 TV range [16, 235]
         let y_plane = &out_nv12[..src_y_len];
+        let uv_plane = &out_nv12[src_y_len..];
         assert!(y_plane.iter().all(|&v| (16..=235).contains(&v)));
+        assert!(uv_plane.iter().all(|&v| (16..=240).contains(&v)));
         // Center pixel should be brighter than background corner
         let corner_y = y_plane[0];
         let center_y = y_plane[180 * 640 + 320];
         assert!(center_y > corner_y, "center_y={center_y} corner_y={corner_y}");
+    }
+
+    #[test]
+    fn gpu_compositor_renders_perspective_3d_corners_matching_homography() {
+        let w = 640u32;
+        let h = 360u32;
+        let comp = GpuExportCompositor::new(w, h, w, h, CursorRenderStyle::System)
+            .expect("wgpu adapter should initialize");
+        let src_y_len = (w * h) as usize;
+        let mut src_nv12 = vec![128u8; src_y_len * 3 / 2];
+        // Bright neutral source frame (Y = 220) against dark Ocean background
+        src_nv12[..src_y_len].fill(220);
+
+        let appearance = AppearanceConfig {
+            background_id: BackgroundPresetId::Ocean,
+            show_background: true,
+            aspect_ratio: AspectRatioPreset::Ratio16x9,
+            padding: 96.0,
+            corner_radius: 0.0,
+            shadow_intensity: 0.0,
+            border_width: 0.0,
+            border_color: "#FFFFFF".into(),
+            frame_style: FrameStyle::None,
+            tilt_3d: false,
+        };
+
+        let cases = [
+            // Pure 3D perspective at scale = 1.0
+            EvaluatedZoomMotionState {
+                scale: 1.0,
+                focus: NormalizedPoint { x: 0.5, y: 0.5 },
+                progress: 1.0,
+                motion_type: ZoomMotionType::ThreeD,
+                rotate_x: 10.0,
+                rotate_y: -16.0,
+                rotate_z: 3.0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            },
+            // Strong 3D perspective at scale = 1.8
+            EvaluatedZoomMotionState {
+                scale: 1.8,
+                focus: NormalizedPoint { x: 0.45, y: 0.48 },
+                progress: 1.0,
+                motion_type: ZoomMotionType::ThreeD,
+                rotate_x: 12.0,
+                rotate_y: -18.0,
+                rotate_z: -4.0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            },
+        ];
+
+        let req_padding = appearance.padding * (w as f64 / REFERENCE_PADDING_WIDTH);
+        let card = fit_card_rect(w as f64, h as f64, w as f64, h as f64, req_padding, 0.0);
+
+        for (case_idx, zoom) in cases.into_iter().enumerate() {
+            let scene = FrameSceneParams {
+                source_width: w,
+                source_height: h,
+                output_time_sec: 1.0,
+                zoom,
+                cursor: None,
+            };
+            comp.submit_frame(case_idx % READBACK_SLOTS, &src_nv12, &appearance, &scene)
+                .expect("submit_frame failed");
+            let mut out_nv12 = vec![0u8; comp.nv12_frame_bytes()];
+            comp.readback_frame(case_idx % READBACK_SLOTS, &mut out_nv12)
+                .expect("readback_frame failed");
+
+            let y_plane = &out_nv12[..src_y_len];
+            let uv_plane = &out_nv12[src_y_len..];
+            assert!(y_plane.iter().all(|&v| (16..=235).contains(&v)));
+            assert!(uv_plane.iter().all(|&v| (16..=240).contains(&v)));
+
+            let focus_x = card.x + zoom.focus.x * card.width;
+            let focus_y = card.y + zoom.focus.y * card.height;
+            let half_w = w as f64 / (2.0 * zoom.scale);
+            let half_h = h as f64 / (2.0 * zoom.scale);
+            let anchor_x = focus_x.clamp(half_w, w as f64 - half_w);
+            let anchor_y = focus_y.clamp(half_h, h as f64 - half_h);
+
+            let forward_h = compute_card_homography(&CardHomographyParams {
+                width: w as f64,
+                height: h as f64,
+                scale: zoom.scale,
+                anchor_x,
+                anchor_y,
+                rotate_x: zoom.rotate_x,
+                rotate_y: zoom.rotate_y,
+                rotate_z: zoom.rotate_z,
+                offset_x: zoom.offset_x,
+                offset_y: zoom.offset_y,
+            });
+
+            let (cx, cy, _) = project_point_by_homography(
+                &forward_h,
+                card.x + card.width * 0.5,
+                card.y + card.height * 0.5,
+            );
+            let corners = [
+                (card.x, card.y),
+                (card.x + card.width, card.y),
+                (card.x + card.width, card.y + card.height),
+                (card.x, card.y + card.height),
+            ];
+
+            let mut verified_corners = 0usize;
+            for (px, py) in corners {
+                let (ox, oy, ow) = project_point_by_homography(&forward_h, px, py);
+                assert!(ow > 0.0);
+                let dx = cx - ox;
+                let dy = cy - oy;
+                let len = dx.hypot(dy).max(1.0);
+                let ux = dx / len;
+                let uy = dy / len;
+
+                let in_x = (ox + ux * 8.0).round() as i32;
+                let in_y = (oy + uy * 8.0).round() as i32;
+                let out_x = (ox - ux * 8.0).round() as i32;
+                let out_y = (oy - uy * 8.0).round() as i32;
+
+                if in_x >= 0
+                    && in_x < w as i32
+                    && in_y >= 0
+                    && in_y < h as i32
+                    && out_x >= 0
+                    && out_x < w as i32
+                    && out_y >= 0
+                    && out_y < h as i32
+                {
+                    let inside_y = y_plane[(in_y as u32 * w + in_x as u32) as usize];
+                    let outside_y = y_plane[(out_y as u32 * w + out_x as u32) as usize];
+                    assert!(
+                        inside_y > outside_y + 60,
+                        "case {case_idx} corner ({ox:.1},{oy:.1}): inside_y={inside_y}, outside_y={outside_y}"
+                    );
+                    verified_corners += 1;
+                }
+            }
+            if case_idx == 0 {
+                assert_eq!(verified_corners, 4, "all 4 corners must be inside canvas at scale=1.0");
+            } else {
+                // At scale=1.8, verify center of projected card is still bright even if corners clip
+                let center_y = y_plane[(cy.clamp(0.0, (h - 1) as f64) as u32 * w
+                    + cx.clamp(0.0, (w - 1) as f64) as u32) as usize];
+                assert!(center_y > 160, "case 1 projected center_y={center_y}");
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_compositor_handles_extreme_perspective_hw_cutoff_safely() {
+        let w = 320u32;
+        let h = 180u32;
+        let comp = GpuExportCompositor::new(w, h, w, h, CursorRenderStyle::System)
+            .expect("wgpu adapter should initialize");
+        let src_y_len = (w * h) as usize;
+        let mut src_nv12 = vec![128u8; src_y_len * 3 / 2];
+        src_nv12[..src_y_len].fill(220);
+
+        let appearance = AppearanceConfig {
+            background_id: BackgroundPresetId::Ocean,
+            show_background: false, // solid black background (Y=16) so any bleed/artifact stands out
+            aspect_ratio: AspectRatioPreset::Ratio16x9,
+            padding: 0.0,
+            corner_radius: 0.0,
+            shadow_intensity: 0.0,
+            border_width: 0.0,
+            border_color: "#FFFFFF".into(),
+            frame_style: FrameStyle::None,
+            tilt_3d: false,
+        };
+
+        // Extreme tilt angle so part of the viewport crosses hw <= 1e-4 behind the projection plane
+        let zoom = EvaluatedZoomMotionState {
+            scale: 1.0,
+            focus: NormalizedPoint { x: 0.5, y: 0.5 },
+            progress: 1.0,
+            motion_type: ZoomMotionType::ThreeD,
+            rotate_x: 82.0,
+            rotate_y: 0.0,
+            rotate_z: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.85,
+        };
+
+        let card = fit_card_rect(w as f64, h as f64, w as f64, h as f64, 0.0, 0.0);
+        let inv_h = compute_inverse_camera_homography(w as f64, h as f64, &appearance, zoom, card, 0.0);
+
+        let mut cutoff_pixels = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let hw = inv_h[6] * (x as f64 + 0.5) + inv_h[7] * (y as f64 + 0.5) + inv_h[8];
+                if hw <= 1e-4 {
+                    cutoff_pixels.push((x, y));
+                }
+            }
+        }
+        assert!(
+            !cutoff_pixels.is_empty(),
+            "test setup must exercise hw <= 1e-4 pixels"
+        );
+
+        let scene = FrameSceneParams {
+            source_width: w,
+            source_height: h,
+            output_time_sec: 0.0,
+            zoom,
+            cursor: None,
+        };
+        comp.submit_frame(0, &src_nv12, &appearance, &scene)
+            .expect("submit_frame failed");
+        let mut out_nv12 = vec![0u8; comp.nv12_frame_bytes()];
+        comp.readback_frame(0, &mut out_nv12)
+            .expect("readback_frame failed");
+
+        let y_plane = &out_nv12[..src_y_len];
+        let uv_plane = &out_nv12[src_y_len..];
+        assert!(y_plane.iter().all(|&v| (16..=235).contains(&v)));
+        assert!(uv_plane.iter().all(|&v| (16..=240).contains(&v)));
+
+        // Every pixel with hw <= 1e-4 must output pure background (black -> Y == 16)
+        for &(x, y) in cutoff_pixels.iter().take(64) {
+            let y_val = y_plane[(y * w + x) as usize];
+            assert_eq!(
+                y_val, 16,
+                "cutoff pixel ({x},{y}) expected background Y=16, got {y_val}"
+            );
+        }
     }
 }

@@ -369,13 +369,17 @@ export function RegionSelectorWindow() {
         return;
       }
       if (phaseRef.current === 'idle') {
+        rectRef.current = null;
+        dragRef.current = null;
+        setCursorStyle('crosshair');
+        draw();
         void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
         void emitTo('recorder-island', 'region-selector://cancelled', {}).catch(() => {});
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [draw]);
 
   // Subscribe to monitor binding & recorder state changes
   useEffect(() => {
@@ -434,6 +438,20 @@ export function RegionSelectorWindow() {
         return;
       }
       unlisteners.push(u2);
+
+      const uReset = await listen('region-selector://reset', () => {
+        if (!active) return;
+        rectRef.current = null;
+        dragRef.current = null;
+        setCursorStyle('crosshair');
+        draw();
+      });
+      if (!active) {
+        uReset();
+        return;
+      }
+      unlisteners.push(uReset);
+
       void emitTo('recorder-island', 'region-selector://ready', {}).catch(() => {});
     };
 
@@ -451,6 +469,7 @@ export function RegionSelectorWindow() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     canvas.setPointerCapture(e.pointerId);
+    void ipcClient.raiseRecorderIsland().catch(() => {});
 
     const px = e.clientX;
     const py = e.clientY;
@@ -567,6 +586,7 @@ export function RegionSelectorWindow() {
       draw();
     }
     setCursorStyle('crosshair');
+    void ipcClient.raiseRecorderIsland().catch(() => {});
     if (rectRef.current) {
       emitSelectionNow();
     }

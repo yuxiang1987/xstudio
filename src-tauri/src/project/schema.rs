@@ -83,14 +83,6 @@ pub struct TimelineClip {
     pub source_end: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Marker {
-    pub id: String,
-    pub time: f64,
-    pub label: String,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ZoomFocusMode {
@@ -113,6 +105,34 @@ pub enum ZoomEasing {
     Linear,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ZoomMotionType {
+    #[serde(rename = "2d")]
+    TwoD,
+    #[serde(rename = "3d")]
+    ThreeD,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Motion3DIntensity {
+    Subtle,
+    Default,
+    Strong,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Motion3DTiltPreset {
+    Auto,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Custom,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoomClip {
@@ -126,6 +146,22 @@ pub struct ZoomClip {
     pub focus: NormalizedPoint,
     pub origin: ZoomOrigin,
     pub easing: ZoomEasing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_type: Option<ZoomMotionType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<Motion3DIntensity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt_preset: Option<Motion3DTiltPreset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_z: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,6 +281,7 @@ pub enum ExportFormat {
     Mp4H264,
     Mp4Hevc,
     M4aAudio,
+    Gif,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -275,7 +312,6 @@ pub struct ProjectSchema {
     pub updated_at: String,
     pub source_media: SourceMediaInfo,
     pub clips: Vec<TimelineClip>,
-    pub markers: Vec<Marker>,
     pub zooms: Vec<ZoomClip>,
     pub appearance: AppearanceConfig,
     pub cursor: CursorConfig,
@@ -299,6 +335,7 @@ mod tests {
         assert_eq!(serde_json::to_value(ExportFormat::Mp4H264).unwrap(), json!("mp4_h264"));
         assert_eq!(serde_json::to_value(ExportFormat::Mp4Hevc).unwrap(), json!("mp4_hevc"));
         assert_eq!(serde_json::to_value(ExportFormat::M4aAudio).unwrap(), json!("m4a_audio"));
+        assert_eq!(serde_json::to_value(ExportFormat::Gif).unwrap(), json!("gif"));
 
         assert_eq!(serde_json::to_value(ExportResolution::Res1080p).unwrap(), json!("1080p"));
         assert_eq!(serde_json::to_value(ExportResolution::Res2k).unwrap(), json!("2k"));
@@ -339,11 +376,6 @@ mod tests {
                 source_start: 0.0,
                 source_end: 12.5,
             }],
-            markers: vec![Marker {
-                id: "m-1".into(),
-                time: 3.2,
-                label: "Key step".into(),
-            }],
             zooms: vec![ZoomClip {
                 id: "z-1".into(),
                 start_time: 2.0,
@@ -355,6 +387,14 @@ mod tests {
                 focus: NormalizedPoint { x: 0.5, y: 0.5 },
                 origin: ZoomOrigin::Automatic,
                 easing: ZoomEasing::Spring,
+                motion_type: None,
+                intensity: None,
+                tilt_preset: None,
+                rotate_x: None,
+                rotate_y: None,
+                rotate_z: None,
+                offset_x: None,
+                offset_y: None,
             }],
             appearance: AppearanceConfig {
                 background_id: BackgroundPresetId::Ocean,
@@ -441,5 +481,77 @@ mod tests {
         assert_eq!(track_val["events"][1]["kind"], "leftClick");
         let track_rt: PointerTrackFile = serde_json::from_value(track_val).unwrap();
         assert_eq!(track_rt, track);
+    }
+
+    #[test]
+    fn deserializes_legacy_zoom_clip_without_3d_fields_and_roundtrips_3d_clip() {
+        assert_eq!(serde_json::to_value(ZoomMotionType::TwoD).unwrap(), json!("2d"));
+        assert_eq!(serde_json::to_value(ZoomMotionType::ThreeD).unwrap(), json!("3d"));
+        assert_eq!(serde_json::to_value(Motion3DIntensity::Subtle).unwrap(), json!("subtle"));
+        assert_eq!(serde_json::to_value(Motion3DIntensity::Default).unwrap(), json!("default"));
+        assert_eq!(serde_json::to_value(Motion3DIntensity::Strong).unwrap(), json!("strong"));
+        assert_eq!(serde_json::to_value(Motion3DTiltPreset::Auto).unwrap(), json!("auto"));
+        assert_eq!(serde_json::to_value(Motion3DTiltPreset::Left).unwrap(), json!("left"));
+        assert_eq!(serde_json::to_value(Motion3DTiltPreset::Right).unwrap(), json!("right"));
+        assert_eq!(serde_json::to_value(Motion3DTiltPreset::Top).unwrap(), json!("top"));
+        assert_eq!(serde_json::to_value(Motion3DTiltPreset::Bottom).unwrap(), json!("bottom"));
+        assert_eq!(serde_json::to_value(Motion3DTiltPreset::Custom).unwrap(), json!("custom"));
+
+        let legacy_json = json!({
+            "id": "z-legacy",
+            "startTime": 1.0,
+            "endTime": 3.8,
+            "enterDuration": 0.7,
+            "exitDuration": 0.7,
+            "scale": 1.6,
+            "mode": "auto",
+            "focus": { "x": 0.4, "y": 0.6 },
+            "origin": "automatic",
+            "easing": "spring"
+        });
+        let legacy: ZoomClip = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.motion_type, None);
+        assert_eq!(legacy.intensity, None);
+        assert_eq!(legacy.tilt_preset, None);
+        assert_eq!(legacy.rotate_x, None);
+        assert_eq!(legacy.rotate_y, None);
+        assert_eq!(legacy.rotate_z, None);
+        assert_eq!(legacy.offset_x, None);
+        assert_eq!(legacy.offset_y, None);
+        let serialized_legacy = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized_legacy.get("motionType").is_none());
+        assert!(serialized_legacy.get("rotateX").is_none());
+
+        let motion_3d = ZoomClip {
+            id: "z-3d".into(),
+            start_time: 2.0,
+            end_time: 5.0,
+            enter_duration: 0.7,
+            exit_duration: 0.7,
+            scale: 1.0,
+            mode: ZoomFocusMode::Fixed,
+            focus: NormalizedPoint { x: 0.25, y: 0.25 },
+            origin: ZoomOrigin::Manual,
+            easing: ZoomEasing::Cubic,
+            motion_type: Some(ZoomMotionType::ThreeD),
+            intensity: Some(Motion3DIntensity::Strong),
+            tilt_preset: Some(Motion3DTiltPreset::Custom),
+            rotate_x: Some(12.5),
+            rotate_y: Some(-18.0),
+            rotate_z: Some(5.0),
+            offset_x: Some(0.15),
+            offset_y: Some(-0.1),
+        };
+        let encoded = serde_json::to_value(&motion_3d).unwrap();
+        assert_eq!(encoded["motionType"], "3d");
+        assert_eq!(encoded["intensity"], "strong");
+        assert_eq!(encoded["tiltPreset"], "custom");
+        assert_eq!(encoded["rotateX"], 12.5);
+        assert_eq!(encoded["rotateY"], -18.0);
+        assert_eq!(encoded["rotateZ"], 5.0);
+        assert_eq!(encoded["offsetX"], 0.15);
+        assert_eq!(encoded["offsetY"], -0.1);
+        let decoded: ZoomClip = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, motion_3d);
     }
 }

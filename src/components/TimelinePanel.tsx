@@ -11,7 +11,7 @@ import {
   snapTimelineTime,
   type TimelineSegment,
 } from '../core/timelineOps';
-import type { Marker, ProjectSchema, ZoomClip } from '../core/types';
+import type { ProjectSchema, ZoomClip } from '../core/types';
 import {
   MAX_PX_PER_SEC,
   MIN_PX_PER_SEC,
@@ -45,7 +45,6 @@ export interface TimelinePanelProps {
   onSplitAtPlayhead: () => void;
   onSplitClipAt: (clipId: string, time: number) => void;
   onDeleteSelected: () => void;
-  onAddMarker: () => void;
   onSetViewMode: (mode: TimelineViewMode) => void;
   onToggleSnap: () => void;
   onAutoPlanZooms: () => void;
@@ -133,7 +132,6 @@ export function TimelinePanel({
   onSplitAtPlayhead,
   onSplitClipAt,
   onDeleteSelected,
-  onAddMarker,
   onSetViewMode,
   onToggleSnap,
   onAutoPlanZooms,
@@ -203,9 +201,6 @@ export function TimelinePanel({
       anchors.add(seg.outputEnd);
     }
     if (project) {
-      for (const m of project.markers) {
-        anchors.add(m.time);
-      }
       for (const z of project.zooms) {
         if (z.id !== excludeZoomId) {
           anchors.add(z.startTime);
@@ -428,20 +423,6 @@ export function TimelinePanel({
             <span className="tb-label">删除</span>
             <kbd className="tb-kbd">Delete</kbd>
           </button>
-          <button
-            type="button"
-            className="tb-btn"
-            disabled={!project}
-            onClick={onAddMarker}
-            aria-label="在播放头添加标记 (M)"
-            title="在播放头添加标记 (M)"
-          >
-            <svg viewBox="0 0 16 16" className="tb-icon" aria-hidden="true">
-              <path d="M4.5 2.5v11M4.5 3h7l-1.8 2.8L11.5 8.5h-7" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="tb-label">标记</span>
-            <kbd className="tb-kbd">M</kbd>
-          </button>
         </div>
 
         <div className="tb-spacer" />
@@ -548,10 +529,6 @@ export function TimelinePanel({
           title={collapsedHeaders ? '展开轨道头' : '折叠轨道头'}
         >
           <div className="timeline-header-ruler" style={{ height: heights.rulerHeight }} />
-          <div className="timeline-header-row timeline-header-marker" style={{ height: heights.markerHeight }}>
-            <span className="track-hdr-icon" aria-hidden="true">⚑</span>
-            {!collapsedHeaders ? <span>标记</span> : null}
-          </div>
           <div className="timeline-header-row timeline-header-video" style={{ height: heights.videoHeight }}>
             <span className="track-hdr-icon" aria-hidden="true">▣</span>
             {!collapsedHeaders ? <span>主视频</span> : null}
@@ -581,27 +558,6 @@ export function TimelinePanel({
                 >
                   {t}s
                 </span>
-              ))}
-            </div>
-
-            <div className="timeline-track-marker" style={{ height: heights.markerHeight }}>
-              {(project?.markers ?? []).map((marker: Marker) => (
-                <button
-                  key={marker.id}
-                  type="button"
-                  className="timeline-marker-pin"
-                  data-selected={selection?.kind === 'marker' && selection.id === marker.id}
-                  style={{ left: marker.time * pxPerSec }}
-                  title={`${marker.label} (${formatTimecode(marker.time)})`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelect({ kind: 'marker', id: marker.id });
-                    onSeek(marker.time);
-                  }}
-                >
-                  <span className="timeline-marker-dot" />
-                  <span className="timeline-marker-text">{marker.label}</span>
-                </button>
               ))}
             </div>
 
@@ -650,35 +606,42 @@ export function TimelinePanel({
             </div>
 
             <div className="timeline-track-zoom" style={{ height: heights.zoomHeight }}>
-              {(project?.zooms ?? []).map((zoom) => (
-                <div
-                  key={zoom.id}
-                  className="timeline-zoom-clip"
-                  data-selected={selection?.kind === 'zoom' && selection.id === zoom.id}
-                  style={{
-                    left: zoom.startTime * pxPerSec,
-                    width: Math.max(8, (zoom.endTime - zoom.startTime) * pxPerSec),
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelect({ kind: 'zoom', id: zoom.id });
-                  }}
-                >
+              {(project?.zooms ?? []).map((zoom) => {
+                const motionType = zoom.motionType ?? '2d';
+                return (
                   <div
-                    className="timeline-zoom-handle timeline-zoom-handle-left"
-                    onPointerDown={(e) => handleZoomEdgePointerDown(e, zoom, 'start')}
-                    aria-hidden="true"
-                  />
-                  <span className="timeline-zoom-label tabular-nums">
-                    {zoom.scale.toFixed(2)}x · {zoom.mode === 'auto' ? '自动' : '固定'}
-                  </span>
-                  <div
-                    className="timeline-zoom-handle timeline-zoom-handle-right"
-                    onPointerDown={(e) => handleZoomEdgePointerDown(e, zoom, 'end')}
-                    aria-hidden="true"
-                  />
-                </div>
-              ))}
+                    key={zoom.id}
+                    className="timeline-zoom-clip"
+                    data-motion={motionType}
+                    data-selected={selection?.kind === 'zoom' && selection.id === zoom.id}
+                    style={{
+                      left: zoom.startTime * pxPerSec,
+                      width: Math.max(8, (zoom.endTime - zoom.startTime) * pxPerSec),
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelect({ kind: 'zoom', id: zoom.id });
+                    }}
+                  >
+                    <div
+                      className="timeline-zoom-handle timeline-zoom-handle-left"
+                      onPointerDown={(e) => handleZoomEdgePointerDown(e, zoom, 'start')}
+                      aria-hidden="true"
+                    />
+                    <span className="timeline-zoom-badge">
+                      {motionType === '3d' ? '3D' : '2D'}
+                    </span>
+                    <span className="timeline-zoom-label tabular-nums">
+                      {zoom.scale.toFixed(2)}x · {zoom.mode === 'auto' ? '自动' : '手动'}
+                    </span>
+                    <div
+                      className="timeline-zoom-handle timeline-zoom-handle-right"
+                      onPointerDown={(e) => handleZoomEdgePointerDown(e, zoom, 'end')}
+                      aria-hidden="true"
+                    />
+                  </div>
+                );
+              })}
             </div>
 
             <div ref={playheadRef} className="timeline-playhead" />

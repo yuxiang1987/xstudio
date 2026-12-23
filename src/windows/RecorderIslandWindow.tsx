@@ -54,7 +54,6 @@ export function RecorderIslandWindow() {
   const [phase, setPhase] = useState<RecorderPhase>('idle');
   const [countdown, setCountdown] = useState<number>(3);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
-  const [markerCount, setMarkerCount] = useState<number>(0);
   const [micLevel, setMicLevel] = useState<number>(0);
 
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
@@ -223,7 +222,6 @@ export function RecorderIslandWindow() {
           }
           if (payload.phase === 'idle') {
             setElapsedSec(0);
-            setMarkerCount(0);
             setWindowAlertText(null);
             lastTickAtRef.current = null;
             if (sourceKindRef.current === 'region') {
@@ -233,29 +231,17 @@ export function RecorderIslandWindow() {
             clearDisplayPreviewTimer();
             setWindowMenuOpen(false);
             setHoveredWindowHwnd(null);
-            if (sourceKindRef.current === 'region') {
-              syncRegionSelectorDedup(true, activeMonitorId, true, 'region');
-            } else {
-              syncRegionSelectorDedup(false, undefined, false);
-            }
+            syncRegionSelectorDedup(false, undefined, false);
           } else if (payload.phase === 'recording') {
             clearDisplayPreviewTimer();
             setWindowMenuOpen(false);
             setHoveredWindowHwnd(null);
             lastTickAtRef.current = performance.now();
-            if (sourceKindRef.current === 'region') {
-              syncRegionSelectorDedup(true, activeMonitorId, true, 'region');
-            } else {
-              syncRegionSelectorDedup(false, undefined, false);
-            }
+            syncRegionSelectorDedup(false, undefined, false);
           } else if (payload.phase === 'paused') {
             clearDisplayPreviewTimer();
             lastTickAtRef.current = null;
-            if (sourceKindRef.current === 'region') {
-              syncRegionSelectorDedup(true, activeMonitorId, true, 'region');
-            } else {
-              syncRegionSelectorDedup(false, undefined, false);
-            }
+            syncRegionSelectorDedup(false, undefined, false);
           }
         },
       );
@@ -277,19 +263,6 @@ export function RecorderIslandWindow() {
         return;
       }
       unlisteners.push(u2);
-
-      const u3 = await listen<AppEventMap['recorder://live-marker-added']>(
-        'recorder://live-marker-added',
-        (event) => {
-          if (!active) return;
-          setMarkerCount(event.payload.totalCount);
-        },
-      );
-      if (!active) {
-        u3();
-        return;
-      }
-      unlisteners.push(u3);
 
       const u4 = await listen<AppEventMap['recorder://target-window-alert']>(
         'recorder://target-window-alert',
@@ -354,6 +327,7 @@ export function RecorderIslandWindow() {
       const u5 = await listen<RegionSelection>('region-selector://selection-changed', (event) => {
         if (!active) return;
         setRegionRect(event.payload);
+        void ipcClient.raiseRecorderIsland().catch(() => {});
       });
       if (!active) {
         u5();
@@ -535,6 +509,7 @@ export function RecorderIslandWindow() {
     setSourceKind(next);
     setErrorText(null);
     if (next === 'region') {
+      lastSelectorKeyRef.current = '';
       setRegionRect(null);
       const targetMonitor = selectedDisplayId || undefined;
       try {
@@ -601,14 +576,11 @@ export function RecorderIslandWindow() {
     clearDisplayPreviewTimer();
     setWindowMenuOpen(false);
     setHoveredWindowHwnd(null);
-    if (sourceKind !== 'region') {
-      lastSelectorKeyRef.current = '';
-      void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
-    }
+    lastSelectorKeyRef.current = '';
+    void ipcClient.setRegionSelectorState({ visible: false, passthrough: false }).catch(() => {});
     setErrorText(null);
     setBusy(true);
     setElapsedSec(0);
-    setMarkerCount(0);
     setCountdown(3);
     try {
       await ipcClient.setMicPreview({ enabled: false, deviceId: null }).catch(() => {});
@@ -648,15 +620,6 @@ export function RecorderIslandWindow() {
       } else if (phase === 'paused') {
         await ipcClient.resumeRecording();
       }
-    } catch (err) {
-      setErrorText(getErrorMessage(err));
-    }
-  };
-
-  const handleAddMarker = async () => {
-    setErrorText(null);
-    try {
-      await ipcClient.addLiveMarker();
     } catch (err) {
       setErrorText(getErrorMessage(err));
     }
@@ -801,8 +764,13 @@ export function RecorderIslandWindow() {
         />
       ) : phase === 'countdown' ? (
         <div className="recorder-bar-active" data-tauri-drag-region>
-          <span className="recorder-countdown-num font-mono">{countdown}</span>
-          <span style={{ flex: 1, fontSize: 12, color: 'var(--text-secondary)' }}>
+          <span className="recorder-countdown-num font-mono" data-tauri-drag-region>
+            {countdown}
+          </span>
+          <span
+            style={{ flex: 1, fontSize: 12, color: 'var(--text-secondary)' }}
+            data-tauri-drag-region
+          >
             即将开始录制...
           </span>
           <button type="button" className="recorder-btn" onClick={handleCancelCountdown}>
@@ -823,21 +791,27 @@ export function RecorderIslandWindow() {
           ) : null}
           <div className="recorder-bar-active" data-tauri-drag-region>
             {phase === 'paused' ? (
-              <span className="recorder-pause-bars" role="img" aria-label="录制已暂停">
-                <span className="recorder-pause-bar" />
-                <span className="recorder-pause-bar" />
+              <span
+                className="recorder-pause-bars"
+                role="img"
+                aria-label="录制已暂停"
+                data-tauri-drag-region
+              >
+                <span className="recorder-pause-bar" data-tauri-drag-region />
+                <span className="recorder-pause-bar" data-tauri-drag-region />
               </span>
             ) : (
-              <span className="recorder-dot" role="img" aria-label="正在录制" />
+              <span className="recorder-dot" role="img" aria-label="正在录制" data-tauri-drag-region />
             )}
-            <span className="font-mono" style={{ fontSize: 13, fontWeight: 600, minWidth: 46 }}>
+            <span
+              className="font-mono"
+              style={{ fontSize: 13, fontWeight: 600, minWidth: 46 }}
+              data-tauri-drag-region
+            >
               {formatElapsed(elapsedSec)}
             </span>
             <button type="button" className="recorder-btn" onClick={handlePauseResume}>
               {phase === 'paused' ? '继续' : '暂停'}
-            </button>
-            <button type="button" className="recorder-btn" onClick={handleAddMarker}>
-              打点 {markerCount > 0 ? `(${markerCount})` : ''}
             </button>
             <span style={{ flex: 1 }} data-tauri-drag-region />
             <button
@@ -851,8 +825,8 @@ export function RecorderIslandWindow() {
           </div>
         </div>
       ) : (
-        <section className="recorder-island" aria-label="悬浮录制岛">
-          <div className="recorder-row">
+        <section className="recorder-island" aria-label="悬浮录制岛" data-tauri-drag-region>
+          <div className="recorder-row" data-tauri-drag-region>
             <span className="recorder-drag-handle" data-tauri-drag-region>
               <img src="/brand-icon.svg" alt="" className="brand-mark-sm" draggable={false} />
               <span>KinoCap</span>

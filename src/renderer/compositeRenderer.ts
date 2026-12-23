@@ -8,13 +8,22 @@ import type {
   CursorKind,
   CursorRenderStyle,
   NormalizedPoint,
+  ZoomMotionType,
 } from '../core/types';
+import { computeCardHomographyInverse } from '../core/zoomInterpolator';
+import { getPerspectiveRenderer } from './perspectiveRenderer';
 
 export type Render2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 export interface CompositeZoomState {
   scale: number;
   focus: NormalizedPoint;
+  motionType?: ZoomMotionType;
+  rotateX?: number;
+  rotateY?: number;
+  rotateZ?: number;
+  offsetX?: number;
+  offsetY?: number;
 }
 
 export interface CompositeCursorState {
@@ -61,6 +70,79 @@ interface CachedShadowLayer {
 }
 
 let cachedShadowLayer: CachedShadowLayer | null = null;
+
+interface ReusableCardLayer {
+  canvas: OffscreenCanvas | HTMLCanvasElement;
+  ctx: Render2DContext;
+  width: number;
+  height: number;
+}
+
+export type CardLayerFactory = (
+  width: number,
+  height: number,
+) => { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: Render2DContext } | null;
+
+function defaultCreateCardLayer(
+  width: number,
+  height: number,
+): { canvas: OffscreenCanvas | HTMLCanvasElement; ctx: Render2DContext } | null {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    try {
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        return { canvas, ctx };
+      }
+    } catch {
+      // Fall through to HTMLCanvasElement if OffscreenCanvas is unavailable.
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      return { canvas, ctx };
+    }
+  }
+  return null;
+}
+
+let cardLayerFactory: CardLayerFactory = defaultCreateCardLayer;
+let reusableCardLayer: ReusableCardLayer | null = null;
+
+function getReusableCardLayer(width: number, height: number): ReusableCardLayer | null {
+  const targetW = Math.max(1, Math.round(width));
+  const targetH = Math.max(1, Math.round(height));
+  if (!reusableCardLayer) {
+    const created = cardLayerFactory(targetW, targetH);
+    if (!created) {
+      return null;
+    }
+    reusableCardLayer = {
+      canvas: created.canvas,
+      ctx: created.ctx,
+      width: targetW,
+      height: targetH,
+    };
+    return reusableCardLayer;
+  }
+
+  if (reusableCardLayer.width !== targetW || reusableCardLayer.height !== targetH) {
+    reusableCardLayer.canvas.width = targetW;
+    reusableCardLayer.canvas.height = targetH;
+    reusableCardLayer.width = targetW;
+    reusableCardLayer.height = targetH;
+  }
+  return reusableCardLayer;
+}
+
+export function setCardLayerFactoryForTests(factory: CardLayerFactory | null): void {
+  cardLayerFactory = factory ?? defaultCreateCardLayer;
+  reusableCardLayer = null;
+}
 
 function drawRoundedCardShadow(
   ctx: Render2DContext,
@@ -544,12 +626,12 @@ function drawCursorLayer(
     const path = getCursorPath(cursor.cursorKind);
     ctx.fillStyle = '#FFFFFF';
     ctx.strokeStyle = '#18181B';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.2;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     if (path) {
-      ctx.fill(path);
       ctx.stroke(path);
+      ctx.fill(path);
     }
   } else if (cursor.style === 'terracotta') {
     const grad = ctx.createLinearGradient(0, 0, 14, 20);
@@ -651,84 +733,29 @@ function drawCursorLayer(
     const path = getCursorPath(cursor.cursorKind);
     ctx.fillStyle = '#18181B';
     ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 1.7;
+    ctx.lineWidth = 1.2;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     if (path) {
-      ctx.fill(path);
       ctx.stroke(path);
+      ctx.fill(path);
     }
   }
 
   ctx.restore();
 }
 
-export function renderCompositeFrame(
+function drawCardCompositeLayers(
   ctx: Render2DContext,
   frameImageSource: CanvasImageSource | null,
   scene: CompositeScene,
+  card: Rect,
+  scaleFactor: number,
+  showBackground: boolean,
+  borderWidth: number,
+  borderColor: string,
 ): void {
-  const { width, height, sourceWidth, sourceHeight, appearance, zoom, cursor } = scene;
-  if (width <= 0 || height <= 0) {
-    return;
-  }
-
-  const scaleFactor = Math.min(width, height) / REFERENCE_SHORT_EDGE;
-  const showBackground = appearance.showBackground !== false;
-  const borderWidth = clamp(
-    typeof appearance.borderWidth === 'number' && Number.isFinite(appearance.borderWidth)
-      ? appearance.borderWidth
-      : 0,
-    0,
-    MAX_BORDER_WIDTH,
-  );
-  const borderColor =
-    typeof appearance.borderColor === 'string' && appearance.borderColor.trim().length > 0
-      ? appearance.borderColor.trim()
-      : DEFAULT_BORDER_COLOR;
-
-  // Layer 1: diagonal gradient background (or solid black base when background is disabled).
-  ctx.save();
-  if (showBackground) {
-    drawBackgroundLayer(ctx, width, height, appearance.backgroundId);
-  } else {
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, width, height);
-  }
-  ctx.restore();
-
-  // Layer 2: minimum visible card edge protection and camera zoom + deterministic 3D tilt transform.
-  const rawHeaderH = getRawHeaderHeight(appearance.frameStyle, scaleFactor);
-  const requestedPadding = showBackground
-    ? appearance.padding * (width / REFERENCE_PADDING_WIDTH)
-    : 0;
-  const card = fitCardRect(
-    width,
-    height,
-    sourceWidth,
-    sourceHeight,
-    requestedPadding,
-    rawHeaderH,
-  );
-  const zoomScale = Math.max(1, zoom.scale);
-  const focusX = card.x + clamp(zoom.focus.x, 0, 1) * card.width;
-  const focusY = card.y + clamp(zoom.focus.y, 0, 1) * card.height;
-  const halfVisibleW = width / (2 * zoomScale);
-  const halfVisibleH = height / (2 * zoomScale);
-  const anchorX = clamp(focusX, halfVisibleW, width - halfVisibleW);
-  const anchorY = clamp(focusY, halfVisibleH, height - halfVisibleH);
-
-  ctx.save();
-  ctx.translate(width * 0.5, height * 0.5);
-  if (appearance.tilt3D) {
-    const t = typeof scene.outputTimeSec === 'number' && Number.isFinite(scene.outputTimeSec)
-      ? scene.outputTimeSec
-      : 0;
-    const skew = Math.sin(t * 0.6) * 0.018;
-    ctx.transform(0.97, skew, -0.025, 0.96, 0, 0);
-  }
-  ctx.scale(zoomScale, zoomScale);
-  ctx.translate(-anchorX, -anchorY);
+  const { sourceWidth, sourceHeight, appearance, cursor } = scene;
 
   // Layer 3: rounded shadow base and clip region.
   const cornerRadius = Math.max(0, appearance.cornerRadius) * scaleFactor;
@@ -805,6 +832,153 @@ export function renderCompositeFrame(
       scaleFactor,
     );
   }
+}
 
+export function renderCompositeFrame(
+  ctx: Render2DContext,
+  frameImageSource: CanvasImageSource | null,
+  scene: CompositeScene,
+): void {
+  const { width, height, sourceWidth, sourceHeight, appearance, zoom } = scene;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+
+  const scaleFactor = Math.min(width, height) / REFERENCE_SHORT_EDGE;
+  const showBackground = appearance.showBackground !== false;
+  const borderWidth = clamp(
+    typeof appearance.borderWidth === 'number' && Number.isFinite(appearance.borderWidth)
+      ? appearance.borderWidth
+      : 0,
+    0,
+    MAX_BORDER_WIDTH,
+  );
+  const borderColor =
+    typeof appearance.borderColor === 'string' && appearance.borderColor.trim().length > 0
+      ? appearance.borderColor.trim()
+      : DEFAULT_BORDER_COLOR;
+
+  // Layer 1: diagonal gradient background (or solid black base when background is disabled).
+  ctx.save();
+  if (showBackground) {
+    drawBackgroundLayer(ctx, width, height, appearance.backgroundId);
+  } else {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, width, height);
+  }
+  ctx.restore();
+
+  // Layer 2: minimum visible card edge protection and camera zoom + 2D/3D perspective transform.
+  const rawHeaderH = getRawHeaderHeight(appearance.frameStyle, scaleFactor);
+  const requestedPadding = showBackground
+    ? appearance.padding * (width / REFERENCE_PADDING_WIDTH)
+    : 0;
+  const card = fitCardRect(
+    width,
+    height,
+    sourceWidth,
+    sourceHeight,
+    requestedPadding,
+    rawHeaderH,
+  );
+  const zoomScale = Math.max(1, zoom.scale);
+  const focusX = card.x + clamp(zoom.focus.x, 0, 1) * card.width;
+  const focusY = card.y + clamp(zoom.focus.y, 0, 1) * card.height;
+  const halfVisibleW = width / (2 * zoomScale);
+  const halfVisibleH = height / (2 * zoomScale);
+  const anchorX = clamp(focusX, halfVisibleW, width - halfVisibleW);
+  const anchorY = clamp(focusY, halfVisibleH, height - halfVisibleH);
+
+  const rotateX = typeof zoom.rotateX === 'number' && Number.isFinite(zoom.rotateX) ? zoom.rotateX : 0;
+  const rotateY = typeof zoom.rotateY === 'number' && Number.isFinite(zoom.rotateY) ? zoom.rotateY : 0;
+  const rotateZ = typeof zoom.rotateZ === 'number' && Number.isFinite(zoom.rotateZ) ? zoom.rotateZ : 0;
+  const offsetX = typeof zoom.offsetX === 'number' && Number.isFinite(zoom.offsetX) ? zoom.offsetX : 0;
+  const offsetY = typeof zoom.offsetY === 'number' && Number.isFinite(zoom.offsetY) ? zoom.offsetY : 0;
+
+  const has3DAngles =
+    Math.abs(rotateX) > 1e-6 || Math.abs(rotateY) > 1e-6 || Math.abs(rotateZ) > 1e-6;
+  const isPerspective = zoom.motionType === '3d' || has3DAngles;
+
+  if (isPerspective) {
+    const perspectiveRenderer = getPerspectiveRenderer();
+    if (perspectiveRenderer.isAvailable()) {
+      const cardLayer = getReusableCardLayer(width, height);
+      if (cardLayer) {
+        cardLayer.ctx.clearRect(0, 0, cardLayer.width, cardLayer.height);
+        drawCardCompositeLayers(
+          cardLayer.ctx,
+          frameImageSource,
+          scene,
+          card,
+          scaleFactor,
+          showBackground,
+          borderWidth,
+          borderColor,
+        );
+
+        const invH = computeCardHomographyInverse({
+          width,
+          height,
+          scale: zoomScale,
+          anchorX,
+          anchorY,
+          rotateX,
+          rotateY,
+          rotateZ,
+          offsetX,
+          offsetY,
+        });
+        const warped = perspectiveRenderer.warp(cardLayer.canvas, width, height, invH);
+        if (warped !== null) {
+          ctx.drawImage(warped, 0, 0);
+          return;
+        }
+      }
+    }
+
+    // Safe fallback to 2D affine transform when WebGL2 or offscreen canvas is unavailable.
+    ctx.save();
+    ctx.translate(width * 0.5 + offsetX * width, height * 0.5 + offsetY * height);
+    if (Math.abs(rotateZ) > 1e-6) {
+      ctx.rotate((rotateZ * Math.PI) / 180);
+    }
+    ctx.scale(zoomScale, zoomScale);
+    ctx.translate(-anchorX, -anchorY);
+    drawCardCompositeLayers(
+      ctx,
+      frameImageSource,
+      scene,
+      card,
+      scaleFactor,
+      showBackground,
+      borderWidth,
+      borderColor,
+    );
+    ctx.restore();
+    return;
+  }
+
+  // Zero-overhead 2D direct Canvas2D path.
+  ctx.save();
+  ctx.translate(width * 0.5 + offsetX * width, height * 0.5 + offsetY * height);
+  if (appearance.tilt3D) {
+    const t = typeof scene.outputTimeSec === 'number' && Number.isFinite(scene.outputTimeSec)
+      ? scene.outputTimeSec
+      : 0;
+    const skew = Math.sin(t * 0.6) * 0.018;
+    ctx.transform(0.97, skew, -0.025, 0.96, 0, 0);
+  }
+  ctx.scale(zoomScale, zoomScale);
+  ctx.translate(-anchorX, -anchorY);
+  drawCardCompositeLayers(
+    ctx,
+    frameImageSource,
+    scene,
+    card,
+    scaleFactor,
+    showBackground,
+    borderWidth,
+    borderColor,
+  );
   ctx.restore(); // End Layer 2 camera transform.
 }

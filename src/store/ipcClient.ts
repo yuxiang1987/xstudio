@@ -6,7 +6,6 @@ import type {
   HardwareEncoderReport,
   HotkeyStatus,
   LoadProjectResponse,
-  Marker,
   PointerTrackFile,
   ProjectSchema,
   RecordingSummary,
@@ -32,6 +31,7 @@ export const ipcClient = {
     targetHwnd?: number;
     badgeLabel?: string;
   }) => invoke<void>('set_region_selector_state', args),
+  raiseRecorderIsland: () => invoke<void>('raise_recorder_island'),
   switchAppWindow: (args: {
     target: AppWindowTarget;
     projectFilePath?: string;
@@ -43,7 +43,6 @@ export const ipcClient = {
   cancelCountdown: () => invoke<void>('cancel_countdown'),
   pauseRecording: () => invoke<void>('pause_recording'),
   resumeRecording: () => invoke<void>('resume_recording'),
-  addLiveMarker: (args?: { label?: string }) => invoke<Marker>('add_live_marker', args ?? {}),
   stopRecording: () => invoke<RecordingSummary>('stop_recording'),
 
   // Audio commands (3)

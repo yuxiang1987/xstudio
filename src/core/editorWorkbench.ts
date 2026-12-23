@@ -6,7 +6,6 @@ import type {
   AspectRatioPreset,
   BackgroundPresetId,
   FrameStyle,
-  Marker,
   ProjectSchema,
 } from './types';
 
@@ -217,7 +216,6 @@ export type EditorShortcutAction =
   | 'escape'
   | 'togglePlay'
   | 'toggleRazor'
-  | 'addMarker'
   | 'deleteSelected'
   | null;
 
@@ -270,9 +268,6 @@ export function resolveEditorShortcut(
   if (keyLower === 'b') {
     return 'toggleRazor';
   }
-  if (keyLower === 'm') {
-    return 'addMarker';
-  }
   if (input.key === 'Delete') {
     return 'deleteSelected';
   }
@@ -296,7 +291,6 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: '采集与全局控制',
     items: [
       { keys: ['Ctrl', 'Alt', 'R'], label: '全局开始 / 停止录制', scope: '系统全局' },
-      { keys: ['Ctrl', 'Alt', 'M'], label: '录制中或编辑器内实时打点', scope: '全局 / 编辑器' },
       { keys: ['Esc'], label: '取消倒计时 / 关闭当前弹窗', scope: '录制 / 编辑器' },
     ],
   },
@@ -305,8 +299,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     items: [
       { keys: ['Space'], label: '播放 / 暂停预览', scope: '编辑器' },
       { keys: ['B'], label: '切换选择 / 切割工具', scope: '编辑器' },
-      { keys: ['M'], label: '在当前播放头添加标记', scope: '编辑器' },
-      { keys: ['Delete'], label: '删除选中缩放块、标记或波纹删除片段', scope: '编辑器' },
+      { keys: ['Delete'], label: '删除选中缩放块或波纹删除片段', scope: '编辑器' },
       { keys: ['Alt'], label: '按住拖拽临时绕过边缘磁吸', scope: '时间线' },
     ],
   },
@@ -322,32 +315,6 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     ],
   },
 ] as const;
-
-export function findAdjacentMarker(
-  markers: readonly Marker[],
-  currentTime: number,
-  direction: 'prev' | 'next',
-  epsilon = 0.05,
-): Marker | null {
-  if (markers.length === 0) {
-    return null;
-  }
-  const sorted = [...markers].sort((a, b) => a.time - b.time);
-  if (direction === 'prev') {
-    for (let i = sorted.length - 1; i >= 0; i -= 1) {
-      if (sorted[i].time < currentTime - epsilon) {
-        return sorted[i];
-      }
-    }
-    return null;
-  }
-  for (let i = 0; i < sorted.length; i += 1) {
-    if (sorted[i].time > currentTime + epsilon) {
-      return sorted[i];
-    }
-  }
-  return null;
-}
 
 export const EDITOR_MIN_WINDOW_WIDTH = 840;
 export const EDITOR_MIN_WINDOW_HEIGHT = 600;
@@ -427,11 +394,9 @@ export function computeEditorHorizontalLayout(
   };
 }
 
-export const TIMELINE_NATURAL_MARKER_H = 26;
 export const TIMELINE_NATURAL_VIDEO_H = 64;
 export const TIMELINE_NATURAL_ZOOM_H = 32;
-export const TIMELINE_NATURAL_TOTAL_H =
-  TIMELINE_NATURAL_MARKER_H + TIMELINE_NATURAL_VIDEO_H + TIMELINE_NATURAL_ZOOM_H;
+export const TIMELINE_NATURAL_TOTAL_H = TIMELINE_NATURAL_VIDEO_H + TIMELINE_NATURAL_ZOOM_H;
 
 export function computeAutoTimelineHeight(availableHeight: number): number {
   const compactBudget = Math.max(
@@ -450,7 +415,6 @@ export function computeTimelineTrackHeights(
   rulerHeight: number;
   overviewHeight: number;
   viewportHeight: number;
-  markerHeight: number;
   videoHeight: number;
   zoomHeight: number;
   trackScale: number;
@@ -469,7 +433,6 @@ export function computeTimelineTrackHeights(
     rulerHeight,
     overviewHeight,
     viewportHeight,
-    markerHeight: TIMELINE_NATURAL_MARKER_H * trackScale,
     videoHeight: TIMELINE_NATURAL_VIDEO_H * trackScale,
     zoomHeight: TIMELINE_NATURAL_ZOOM_H * trackScale,
     trackScale,

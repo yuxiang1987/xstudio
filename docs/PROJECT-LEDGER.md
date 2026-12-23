@@ -1,12 +1,12 @@
 # XStudio 项目研发台账（Project Ledger）
 
-最后更新时间 2026-12-20T13:18:31+08:00
+最后更新时间 2026-12-21T22:05:55+08:00
 唯一数据源 `docs/project-ledger.json`（请通过 `.agents/skills/project-ledger-tracker/scripts/ledger.mjs` 更新，勿手工改表导致不同步）
 
 ## 1. 总体进度与当前位置
 
-- 总体任务进度 `[████████████████████]` 100%（已验收 35 / 共 35 项，进行中 0 项）
-- 当前所处阶段 `P8 V1.1 增量体验迭代期`（已完成 4 / 4 项，状态为已验收）
+- 总体任务进度 `[████████████████████]` 100%（已验收 40 / 共 40 项，进行中 0 项）
+- 当前所处阶段 `P9 V1.2 FocuSee 2D/3D 空间运镜升级期`（已完成 5 / 5 项，状态为已验收）
 
 ## 2. 八大阶段验收状态总览
 
@@ -20,7 +20,8 @@
 | `P5` | 异常容错与高分屏加固期 | PM 护航阶段 | 第 6 周前半 (D26 - D28) | 3 / 3 | 已验收 | `technical-director`, `qa-release-director` | 2026-12-19T20:22:05+08:00 |
 | `P6` | 量化质检与准出验收期 | 指定核心阶段 | 第 6 周后半 - 第 7 周初 (D29 - D32) | 4 / 4 | 已验收 | `qa-release-director` | 2026-12-20T00:05:51+08:00 (qa-release-director: P6全部4项任务(P6-T1..P6-T4)已核销且exitGate全部满足，V1.0代码准出报告已签发，同意P6阶段准出并解锁P7打包发布期) |
 | `P7` | Sidecar 打包与纯净发布期 | PM 护航阶段 | 第 7 周后半 (D33 - D35) | 3 / 3 | 已验收 | `qa-release-director` | 2026-12-20T10:32:53+08:00 (qa-release-director: P7 全部 3 项任务(P7-T1..P7-T3)已核销且 exitGate 全部满足：xstudio.exe 9.18 MB <= 15 MB，内置 Gyan.dev FFmpeg 9.0.2 静态 Sidecar SHA-256 一致，生产态禁回退系统 PATH 红线稳固，纯净 PATH 安装/三格式导出 ffprobe/Job Object 强杀零僵尸/卸载保留用户工程目录全部实测通过，同意 P7 阶段准出并进入 V1.0 基线冻结待确认阶段。) |
-| `P8` | V1.1 增量体验迭代期 (当前阶段) | PM 护航阶段 | V1.0 后增量迭代 | 4 / 4 | 已验收 | `product-design-director`, `frontend-editor-director` | 2026-12-20T13:18:31+08:00 (product-design-director: P8 全部 4 项 V1.1 体验与品牌升级任务均已核销，中英文美化 README 与原生 SVG 资产审计 0 问题，同意发布 KinoCap v1.1.0 稳定版。) |
+| `P8` | V1.1 增量体验迭代期 | PM 护航阶段 | V1.0 后增量迭代 | 4 / 4 | 已验收 | `product-design-director`, `frontend-editor-director` | 2026-12-20T13:18:31+08:00 (product-design-director: P8 全部 4 项 V1.1 体验与品牌升级任务均已核销，中英文美化 README 与原生 SVG 资产审计 0 问题，同意发布 KinoCap v1.1.0 稳定版。) |
+| `P9` | V1.2 FocuSee 2D/3D 空间运镜升级期 (当前阶段) | PM 护航阶段 | V1.2 运镜专项迭代 | 5 / 5 | 已验收 | `frontend-editor-director`, `technical-director`, `product-design-director` | 2026-12-21T22:05:55+08:00 |
 
 ## 3. 全量任务追踪明细表
 
@@ -61,3 +62,8 @@
 | `P8-T2` | `P8` | 品牌更名为 KinoCap、集成 A3 新图标、全窗口深浅主题同步及录屏细线框与自由框选升级 | `P8-T1` | 否 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认 KinoCap 新品牌、A3 图标、跨窗口与标题栏主题同步、1.5px 细直角线框与自由框选可用。 |
 | `P8-T3` | `P8` | 将场景预设改为自定义「我的预设」、区域 Esc 保持区域模式并增强时间轴波形可见度 | `P8-T2` | 否 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人真机实测确认我的预设、区域 Esc 保持区域模式与波形可见度增强可用。 |
 | `P8-T4` | `P8` | 修复首启主题覆盖与灵动岛默认全屏线框时机，落地 8 款矢量光标样式与 6 款点击动效 | `P8-T3` | 否 | `canvas-motion-engineer` | `frontend-editor-director` | 已验收 | [frontend-editor-director 验收通过 @ 2026-12-20T13:18:31+08:00] 主人确认 8 款矢量光标、6 款点击动效、主题持久化修复与灵动岛首启全屏细线框全部验收通过，批准发布首个稳定版。 |
+| `P9-T0` | `P9` | 下线录制与编辑器实时打点（Marker）功能并补全 2D/3D 运镜 PRD/TDD 规格文档 | `P8-T4` | 是 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-21T21:00:00+08:00] 打点功能前后端彻底清理并补充 2D/3D 运镜 PRD/TDD 规格；实测 bun run typecheck (exit 0)、bun test (76 pass, 0 fail across 12 files)、cargo test --lib -- --skip media_qa --skip dpi_stealth (100 passed, 0 failed)。 |
+| `P9-T1` | `P9` | Phase 1：扩展 ZoomClip 2D/3D 数据模型并实现前后端同源 3x3 逆单应性矩阵数学层 | `P9-T0` | 是 | `canvas-motion-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-21T21:13:14+08:00] bun run typecheck (exit 0); bun test (81 pass, 0 fail across 13 files); cargo check --manifest-path src-tauri/Cargo.toml (exit 0); cargo test --manifest-path src-tauri/Cargo.toml --lib -- --skip media_qa --skip dpi_stealth (103 passed, 0 failed); technical-director review passed |
+| `P9-T2` | `P9` | Phase 2：升级后端 wgpu 离线导出着色器支持 3x3 逆单应性真 3D 透视与 fwidth 抗锯齿 | `P9-T1` | 是 | `audio-media-engineer` | `technical-director` | 已验收 | [technical-director 验收通过 @ 2026-12-21T21:36:54+08:00] cargo check exit 0; cargo test --lib -- --skip media_qa --skip dpi_stealth 107 passed 0 failed 1 ignored; technical-director 独立审查通过（SceneUniforms 14x16=224B 16-byte 对齐，composite.wgsl 均匀控制流顶层计算 hw/p/fwidth(p) AA，2D 退化、scale=1.0/1.8 真 3D 透视四角点投影边界及 hw<=1e-4 截止保护测试全绿） |
+| `P9-T3` | `P9` | Phase 3：落地前端离屏 WebGL2 3D 透视翘曲器实现 60 FPS 同源真 3D 实时预览 | `P9-T1` | 是 | `canvas-motion-engineer` | `frontend-editor-director` | 已验收 | [frontend-editor-director 验收通过 @ 2026-12-21T21:46:26+08:00] 新增单例离屏 WebGL2 单 pass 透视翘曲器 src/renderer/perspectiveRenderer.ts 并接入 compositeRenderer.ts 与 EditorMainWindow.tsx；bun run typecheck (exit 0), bun test (87 pass / 0 fail, 944 expects across 14 files), bun run build (exit 0, 66 modules, 970ms)；frontend-editor-director 独立只读收口通过。 |
+| `P9-T4` | `P9` | Phase 4：复刻 FocuSee 风格 2D/3D 运镜属性面板与时间轴徽标交互并完成全量回归验收 | `P9-T2`, `P9-T3` | 是 | `timeline-workbench-engineer` | `product-design-director` | 已验收 | [product-design-director 验收通过 @ 2026-12-21T22:05:55+08:00] bun run typecheck exit 0; bun test exit 0 (91 pass, 0 fail, 976 expects across 14 files); bun run build exit 0 (66 modules, 978ms); cargo check exit 0; cargo test --lib -- --skip media_qa --skip dpi_stealth exit 0 (107 passed, 0 failed, 1 ignored); product-design-director 只读审查签发评审通过 |

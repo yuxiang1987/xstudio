@@ -6,7 +6,6 @@ import {
   computeEditorHorizontalLayout,
   computeTimelineTrackHeights,
   EDITOR_MIN_STAGE_WIDTH,
-  findAdjacentMarker,
   isEditableTarget,
   resolveEditorShortcut,
   SCENE_PRESETS,
@@ -36,7 +35,6 @@ function makeProject(): ProjectSchema {
       hasMicAudio: false,
     },
     clips: [{ id: 'c1', label: 'Clip 1', sourceStart: 0, sourceEnd: 12 }],
-    markers: [],
     zooms: [],
     appearance: {
       backgroundId: 'ocean',
@@ -136,7 +134,6 @@ describe('isEditableTarget and resolveEditorShortcut', () => {
   test('maps Windows shortcuts and blocks them when editable or modal is open', () => {
     expect(resolveEditorShortcut(keyEvent({ key: ' ', code: 'Space' }), baseCtx)).toBe('togglePlay');
     expect(resolveEditorShortcut(keyEvent({ key: 'b', code: 'KeyB' }), baseCtx)).toBe('toggleRazor');
-    expect(resolveEditorShortcut(keyEvent({ key: 'm', code: 'KeyM' }), baseCtx)).toBe('addMarker');
     expect(resolveEditorShortcut(keyEvent({ key: 'Delete', code: 'Delete' }), baseCtx)).toBe('deleteSelected');
     expect(resolveEditorShortcut(keyEvent({ key: 'z', ctrlKey: true }), baseCtx)).toBe('undo');
     expect(resolveEditorShortcut(keyEvent({ key: 'y', ctrlKey: true }), baseCtx)).toBe('redo');
@@ -160,27 +157,15 @@ describe('isEditableTarget and resolveEditorShortcut', () => {
     expect(resolveEditorShortcut(keyEvent({ key: '/', ctrlKey: true }), { ...baseCtx, isExportOpen: true })).toBeNull();
   });
 
-  test('lists exactly 14 Windows shortcuts without macOS symbols', () => {
+  test('lists exactly 12 Windows shortcuts without macOS symbols', () => {
     const all = SHORTCUT_GROUPS.flatMap((g) => g.items);
-    expect(all).toHaveLength(14);
+    expect(all).toHaveLength(12);
     const serialized = JSON.stringify(SHORTCUT_GROUPS);
     expect(serialized).not.toMatch(/[⌘⌥⌃]/);
   });
 });
 
-describe('findAdjacentMarker and timeline height metrics', () => {
-  test('finds previous and next marker relative to playhead', () => {
-    const markers = [
-      { id: 'm2', time: 5.0, label: 'Two' },
-      { id: 'm1', time: 1.5, label: 'One' },
-      { id: 'm3', time: 9.0, label: 'Three' },
-    ];
-    expect(findAdjacentMarker(markers, 5.0, 'prev')?.id).toBe('m1');
-    expect(findAdjacentMarker(markers, 5.0, 'next')?.id).toBe('m3');
-    expect(findAdjacentMarker(markers, 1.5, 'prev')).toBeNull();
-    expect(findAdjacentMarker(markers, 9.0, 'next')).toBeNull();
-  });
-
+describe('timeline height metrics and layout breakpoints', () => {
   test('enforces horizontal breakpoints and minimum stage net width across 840x600, 1080p@150%, and 1080p@125%', () => {
     // 840x600 minimum window (breakpoint B: < 1120px)
     const minWindow = computeEditorHorizontalLayout(840, {
@@ -264,12 +249,9 @@ describe('findAdjacentMarker and timeline height metrics', () => {
     expect(minWithOverview.overviewHeight).toBe(16);
     expect(minWithOverview.viewportHeight).toBe(87);
     expect(minWithOverview.trackScale).toBeCloseTo(87 / TIMELINE_NATURAL_TOTAL_H, 5);
-    expect(minWithOverview.markerHeight).toBeCloseTo((26 * 87) / 122, 4);
-    expect(minWithOverview.videoHeight).toBeCloseTo((64 * 87) / 122, 4);
-    expect(minWithOverview.zoomHeight).toBeCloseTo((32 * 87) / 122, 4);
-    expect(
-      minWithOverview.markerHeight + minWithOverview.videoHeight + minWithOverview.zoomHeight,
-    ).toBeCloseTo(87, 4);
+    expect(minWithOverview.videoHeight).toBeCloseTo((64 * 87) / 96, 4);
+    expect(minWithOverview.zoomHeight).toBeCloseTo((32 * 87) / 96, 4);
+    expect(minWithOverview.videoHeight + minWithOverview.zoomHeight).toBeCloseTo(87, 4);
 
     // Without overview bar, viewportHeight reclaims 16px
     const minNoOverview = computeTimelineTrackHeights(170, false, true);
